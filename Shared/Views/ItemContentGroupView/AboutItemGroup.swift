@@ -26,7 +26,24 @@ struct AboutItemGroup: ContentGroup {
 
         let item: BaseItemDto
 
+        /// DECISION (2026-08): About cards are flat, not glass.
+        ///
+        /// `.glassEffect(in: .rect(cornerRadius: 20))` plus
+        /// `.buttonStyle(.card)` gave these panels the glossy, heavily-rounded
+        /// look that was already stripped from the play/action buttons and
+        /// the Genres/Studios pills. This was the last of it on the detail
+        /// page.
+        ///
+        /// Now the cards use the same solid fill and focus inversion as every
+        /// other button in the Clearfin theme, at the panel corner radius
+        /// rather than the button one (they're large surfaces, so
+        /// `ClearfinTheme.buttonRadius` would read as almost square).
         private struct AboutCard<Content: View>: View {
+
+            #if os(tvOS)
+            @FocusState
+            private var isFocused: Bool
+            #endif
 
             let title: String
             let subtitle: String?
@@ -70,17 +87,24 @@ struct AboutItemGroup: ContentGroup {
                     }
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .backport
-                    .glassEffect(
-                        in: .rect(
-                            cornerRadius: 20,
-                            style: .continuous
-                        )
-                    )
                 }
+                #if os(tvOS)
+                .buttonStyle(
+                    ClearfinFlatButtonStyle(
+                        isFocused: isFocused,
+                        cornerRadius: ClearfinTheme.radius
+                    )
+                )
+                .focused($isFocused)
+                #else
                 .foregroundStyle(.primary, .secondary)
+                .background {
+                    RoundedRectangle(cornerRadius: ClearfinTheme.radius, style: .continuous)
+                        .fill(ClearfinTheme.raised)
+                }
                 .buttonStyle(.card)
-                .buttonBorderShape(.roundedRectangle(radius: 20))
+                .buttonBorderShape(.roundedRectangle(radius: ClearfinTheme.radius))
+                #endif
             }
         }
 

@@ -174,37 +174,103 @@ extension SeriesEpisodeContentGroup {
             }
         }
 
-        var body: some View {
+        @ViewBuilder
+        private var metadataButton: some View {
+            Button(action: contentAction) {
+                EpisodeMetadataView(
+                    header: header,
+                    subHeader: subHeader,
+                    content: content
+                )
+            }
+            .foregroundStyle(.primary, .secondary)
+            #if os(tvOS)
+                .buttonStyle(
+                    EpisodeContentButtonStyle(
+                        isFocused: focusedElement == .content
+                    )
+                )
+            #endif
+                .focused($focusedElement, equals: .content)
+        }
+
+        /// DECISION (2026-08): tvOS lays episodes out as a horizontal row —
+        /// thumbnail on the left, text beside it — matching the Abyss theme's
+        /// episode list. iOS keeps the stacked card, because a row that wide
+        /// doesn't fit a phone.
+        ///
+        /// The artwork gets a fixed width so every row's text column starts at
+        /// the same x-position; a proportional width would make the list edge
+        /// look ragged as thumbnails vary in aspect ratio.
+        @ViewBuilder
+        private var episodeLayout: some View {
+            #if os(tvOS)
+            HStack(alignment: .top, spacing: EpisodeRowLayout.spacing) {
+                artworkButton
+                    .frame(width: EpisodeRowLayout.artworkWidth)
+
+                metadataButton
+                    .frame(maxWidth: EpisodeRowLayout.metadataMaxWidth)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #else
             VStack(alignment: .leading) {
                 artworkButton
 
-                Button(action: contentAction) {
-                    EpisodeMetadataView(
-                        header: header,
-                        subHeader: subHeader,
-                        content: content
-                    )
-                }
-                .foregroundStyle(.primary, .secondary)
-                #if os(tvOS)
-                    .buttonStyle(
-                        EpisodeContentButtonStyle(
-                            showsMaterial: focusedElement != nil,
-                            isFocused: focusedElement == .content
-                        )
-                    )
-                #endif
-                    .focused($focusedElement, equals: .content)
+                metadataButton
             }
-            .focusSection()
-            .backport
-            .defaultFocus(
-                $focusedElement,
-                .artwork,
-                priority: .userInitiated
-            )
+            #endif
+        }
+
+        var body: some View {
+            episodeLayout
+                .focusSection()
+                .backport
+                .defaultFocus(
+                    $focusedElement,
+                    .artwork,
+                    priority: .userInitiated
+                )
         }
     }
+
+    #if os(tvOS)
+    enum EpisodeRowLayout {
+        /// The reference works out to 382pt at 1080p, but that reads too
+        /// heavy on an actual TV — a browser screenshot is viewed from a
+        /// desk, a TV from across a room, and the still doesn't need to
+        /// carry the row. Pulled back to keep the artwork supporting the
+        /// text rather than competing with the show poster above it.
+        static let artworkWidth: CGFloat = 310
+
+        /// Gap between the still and the text beside it.
+        ///
+        /// Deliberately wide. The artwork uses tvOS's `.card` button style,
+        /// which scales the thumbnail up on focus — its *visual* bounds then
+        /// exceed its *layout* frame by roughly 56pt, while the description
+        /// panel is positioned off the layout frame. At 28pt the focused
+        /// thumbnail grew straight over the panel. This gap has to clear the
+        /// focus growth, not just look like a comfortable margin.
+        static let spacing: CGFloat = 70
+
+        /// Caps the text block instead of letting it stretch to the screen
+        /// edge.
+        ///
+        /// Without a cap the block fills every available point, which is what
+        /// kept the list looking too wide even after the column was indented.
+        ///
+        /// The reference's rows span ~62% of screen width; this targets 52%
+        /// (1000pt at 1080p) for the same reason the artwork is smaller —
+        /// shorter line lengths read better at TV viewing distance.
+        static let rowWidth: CGFloat = 1000
+
+        static let metadataMaxWidth: CGFloat = rowWidth - artworkWidth - spacing
+
+        /// Height of a row, tied to the 16:9 still so the text block and the
+        /// artwork always line up even if the width changes.
+        static let rowHeight: CGFloat = artworkWidth * 9 / 16
+    }
+    #endif
 
     private struct EpisodeMetadataView: View {
 
@@ -237,38 +303,35 @@ extension SeriesEpisodeContentGroup {
     #if os(tvOS)
     private struct EpisodeContentButtonStyle: ButtonStyle {
 
-        let showsMaterial: Bool
         let isFocused: Bool
-
-        private let cornerRadius: CGFloat = 20
 
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
-                .padding(28)
                 .frame(
                     maxWidth: .infinity,
                     maxHeight: .infinity,
                     alignment: .topLeading
                 )
-                .frame(height: 200)
-                .backport
-                .glassEffect(
-                    showsMaterial ? .regular : .identity,
-                    in: .rect(
-                        cornerRadius: cornerRadius,
-                        style: .continuous
-                    )
-                )
-                .scaleEffect(isFocused ? 1.05 : 1)
+                // Matches the artwork's height beside it so the row reads as
+                // one band rather than two mismatched blocks. Derived from
+                // the artwork width at 16:9 rather than hardcoded — the two
+                // fell out of sync once the thumbnail was resized.
+                .frame(height: EpisodeRowLayout.rowHeight)
+                // No glass panel behind the text.
+                //
+                // The old card layout used a material to give the text block
+                // a defined edge under the artwork. In a list that reads as a
+                // stray box floating beside the thumbnail, which is not what
+                // the reference does — its rows are plain text on the page.
+                // Focus is signalled by the artwork (which scales) plus the
+                // brightness lift below.
+                //
+                // The 28pt padding went with it: it existed to inset text
+                // from the panel's edge, and without a panel it just pushed
+                // the description away from the thumbnail it belongs to.
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .brightness(isFocused ? 0.04 : 0)
+                .brightness(isFocused ? 0.08 : 0)
                 .opacity(configuration.isPressed ? 0.85 : 1)
-                .shadow(
-                    color: .black.opacity(isFocused ? 0.3 : 0),
-                    radius: isFocused ? 18 : 0,
-                    y: isFocused ? 10 : 0
-                )
-                .animation(.easeInOut(duration: 0.2), value: showsMaterial)
                 .animation(.easeOut(duration: 0.15), value: isFocused)
                 .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
         }

@@ -28,6 +28,23 @@ struct UserButton: View {
     private let action: () -> Void
     private let onDelete: (() -> Void)?
 
+    /// DECISION (2026-09): profiles with no access policy are marked.
+    ///
+    /// A saved profile's PIN lives in this install's local store, not on the
+    /// Jellyfin server, and the stored `accessPolicy` defaults to `.none`.
+    /// A reinstall — or an account added on tvOS before the sign-in flow
+    /// offered a security step — therefore leaves an adult profile wide open
+    /// with nothing on screen to say so. The only way to notice was to tap it
+    /// and find yourself already inside.
+    ///
+    /// An unlocked badge makes that state visible from the picker. It is
+    /// deliberately shown rather than hidden as an embarrassment: the whole
+    /// point is that an unprotected profile should be impossible to miss.
+    ///
+    /// `nil` for the public-user list on the sign-in screen, where no local
+    /// policy exists yet.
+    private let isProtected: Bool?
+
     private var labelForegroundStyle: HierarchicalShapeStyle {
         if onDelete == nil {
             isEnabled ? .primary : .secondary
@@ -74,9 +91,28 @@ struct UserButton: View {
     }
 
     @ViewBuilder
+    private var unprotectedBadge: some View {
+        Image(systemName: "lock.open.fill")
+            .font(.system(size: UIDevice.isTV ? 28 : 15, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(UIDevice.isTV ? 14 : 7)
+            .background {
+                Circle().fill(.orange)
+            }
+            .accessibilityLabel(L10n.profileNotProtected)
+    }
+
+    @ViewBuilder
     private var imageView: some View {
         image
             .hoverEffect(.highlight)
+            .overlay(alignment: .topTrailing) {
+                // Hidden while editing so it can't be confused with, or sit
+                // on top of, the selection checkmark in the opposite corner.
+                if isProtected == false, !isEditing {
+                    unprotectedBadge
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if onDelete != nil, isEditing, isSelected {
                     Image(systemName: "checkmark.circle.fill")
@@ -136,7 +172,8 @@ extension UserButton {
             title: user.username,
             subtitle: showServer ? server.name : nil,
             action: action,
-            onDelete: onDelete
+            onDelete: onDelete,
+            isProtected: user.accessPolicy != .none
         )
     }
 
@@ -157,7 +194,10 @@ extension UserButton {
             title: user.name ?? .emptyDash,
             subtitle: nil,
             action: action,
-            onDelete: nil
+            onDelete: nil,
+            // A public user on the sign-in screen has no local policy yet —
+            // it's chosen as part of signing them in.
+            isProtected: nil
         )
     }
 }

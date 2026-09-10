@@ -95,15 +95,42 @@ struct WithUserAuthentication<Content: View>: View {
                 presenting: pinContinuation
             ) { continuation in
 
-                TextField(L10n.pin, text: $pin)
+                // DECISION (2026-09): masked, not plain text.
+                //
+                // This was a `TextField`, so the PIN sat in clear text on a
+                // television screen while being entered — in a living room,
+                // in front of exactly the people it exists to keep out. A
+                // password field nobody can read over your shoulder is the
+                // entire point.
+                SecureField(L10n.pin, text: $pin)
                     .keyboardType(.numberPad)
 
-                // bug in SwiftUI: having .disabled will dismiss
-                // alert but not call the closure (for length)
+                // DECISION (2026-08): Done is never disabled.
+                //
+                // It used to carry `.disabled(4...30 ~= pin.count == false)`,
+                // which caused two problems.
+                //
+                // The visible one: the alert is built while `pin` is still
+                // empty, so Done was disabled at the moment focus was
+                // assigned and tvOS handed focus to Cancel instead. Typing a
+                // PIN re-enabled the button but did not move focus, so the
+                // natural "type, press down, select" gesture cancelled the
+                // sign-in. There is no tvOS API to nominate a default alert
+                // button — `.keyboardShortcut(.defaultAction)` is iOS/macOS
+                // only — so the fix is to stop disabling the button.
+                //
+                // The one the original author noted: SwiftUI dismisses the
+                // alert on a disabled button anyway without running the
+                // closure, which leaks the continuation.
+                //
+                // Length was never a security control — the PIN is validated
+                // where it's actually checked, and a wrong or empty one comes
+                // back through the same failure path as any other bad PIN,
+                // re-prompting with `reason` set. Nothing is lost by letting
+                // it through here.
                 Button(L10n.done) {
                     continuation.resume(returning: pin)
                 }
-                .disabled((4 ... 30 ~= pin.count) == false)
 
                 Button(L10n.cancel, role: .cancel) {
                     continuation.resume(throwing: CancellationError())

@@ -28,6 +28,19 @@ protocol MediaPlayerProxy: ObservableObject, MediaPlayerObserver {
     func jumpBackward(_ seconds: Duration)
     func setRate(_ rate: Float)
     func setSeconds(_ seconds: Duration)
+
+    /// Seek to `seconds` as fast as possible, landing on the nearest keyframe.
+    /// Use this for content skips where frame accuracy is not required.
+    /// Default implementation falls back to `setSeconds`.
+    func fastSeek(_ seconds: Duration)
+
+    func setMuted(_ muted: Bool)
+}
+
+extension MediaPlayerProxy {
+    func fastSeek(_ seconds: Duration) {
+        setSeconds(seconds)
+    }
 }
 
 @MainActor

@@ -18,14 +18,36 @@ import Logging
 
 class DownloadTask: NSObject, ObservableObject {
 
-    enum DownloadError: Error {
+    /// Which version of the media a download should store.
+    ///
+    /// DECISION (2026-08): downloads bake the filter choice in at download
+    /// time rather than deciding at playback time like streaming does.
+    /// The ClearFin server is only reachable on the home network, so a
+    /// device on a road trip cannot ask it anything — whatever is on disk
+    /// is what gets played.
+    enum FilterChoice: String, Codable {
+
+        /// Store the ClearFin server's pre-filtered copy.
+        case filtered
+
+        /// Store Jellyfin's original, unmodified file.
+        case original
+    }
+
+    enum DownloadError: LocalizedError {
 
         case notEnoughStorage
 
-        var localizedDescription: String {
+        /// The ClearFin server couldn't produce a filtered copy. Carries a
+        /// plain-English reason for display; see `ClearFinService.PrepareError`.
+        case filteredCopyUnavailable(ClearFinService.PrepareError)
+
+        var errorDescription: String? {
             switch self {
             case .notEnoughStorage:
                 "Not enough storage"
+            case let .filteredCopyUnavailable(error):
+                error.errorDescription
             }
         }
     }
@@ -48,6 +70,11 @@ class DownloadTask: NSObject, ObservableObject {
 
     private var downloadTask: Task<Void, Never>?
 
+    /// What actually ended up on disk. May differ from the requested
+    /// choice: asking for `.filtered` on an item with nothing flagged
+    /// legitimately stores the original, since there is nothing to filter.
+    private var resolvedFilterChoice: FilterChoice = .original
+
     let item: BaseItemDto
 
     var imagesFolder: URL? {
@@ -67,7 +94,7 @@ class DownloadTask: NSObject, ObservableObject {
         try FileManager.default.createDirectory(at: downloadFolder, withIntermediateDirectories: true)
     }
 
-    func download() {
+    func download(filterChoice: FilterChoice = .original) {
 
         let task = Task {
 
@@ -75,7 +102,7 @@ class DownloadTask: NSObject, ObservableObject {
 
             // TODO: Look at TaskGroup for parallel calls
             do {
-                try await downloadMedia()
+                try await downloadMedia(filterChoice: filterChoice)
             } catch {
                 await MainActor.run {
                     self.state = .error(error)
@@ -88,6 +115,7 @@ class DownloadTask: NSObject, ObservableObject {
             await downloadPrimaryImage()
 
             saveMetadata()
+            saveFilterChoice(resolvedFilterChoice)
 
             await MainActor.run {
                 self.state = .complete
@@ -113,10 +141,38 @@ class DownloadTask: NSObject, ObservableObject {
         try! JSONEncoder().encode(item)
     }
 
-    private func downloadMedia() async throws {
+    private func downloadMedia(filterChoice: FilterChoice) async throws {
 
         guard let userSession else { throw UserSessionError.missingCurrentSession }
         guard let downloadFolder = item.downloadFolder, let itemID = item.id else { return }
+
+        if filterChoice == .filtered {
+            // Ask the ClearFin server to build the clean copy first. This
+            // deliberately throws rather than falling back to the original:
+            // a download the user believes is filtered but silently isn't
+            // is the single worst outcome for this feature.
+            let prepareResult: ClearFinService.PrepareResult
+
+            do {
+                prepareResult = try await ClearFinService.prepareFilteredCopy(itemID: itemID)
+            } catch let error as ClearFinService.PrepareError {
+                logger.error("ClearFin: filtered download failed for \(self.item.displayTitle): \(error.reason)")
+                throw DownloadError.filteredCopyUnavailable(error)
+            }
+
+            if case let .filtered(filteredURL) = prepareResult {
+                try await downloadFilteredMedia(from: filteredURL, to: downloadFolder)
+                resolvedFilterChoice = .filtered
+                return
+            }
+
+            // `.noSegmentsToFilter` — nothing is flagged on this item, so
+            // the original file is already the clean version. Fall through
+            // and download it normally.
+            logger.debug("ClearFin: no segments for \(self.item.displayTitle), downloading original")
+        }
+
+        resolvedFilterChoice = .original
 
         let request = Paths.getDownload(itemID: itemID)
         let response = try await userSession.client.download(for: request, delegate: self)
@@ -133,6 +189,37 @@ class DownloadTask: NSObject, ObservableObject {
             )
         } catch {
             logger.error("Error downloading media for: \(item.displayTitle) with error: \(error.localizedDescription)")
+        }
+    }
+
+    /// Downloads the ClearFin server's pre-filtered copy.
+    ///
+    /// Uses its own `URLSession` rather than the Jellyfin client: the
+    /// filtered file lives on the ClearFin server, a different service on
+    /// a different port, and shouldn't be sent Jellyfin auth headers. The
+    /// session is created with `self` as delegate so the existing progress
+    /// reporting still works, then invalidated to break the retain cycle
+    /// `URLSession` holds on its delegate.
+    private func downloadFilteredMedia(from url: URL, to downloadFolder: URL) async throws {
+
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (temporaryURL, _) = try await session.download(from: url)
+
+        do {
+            try FileManager.default.createDirectory(at: downloadFolder, withIntermediateDirectories: true)
+
+            // The server always produces MP4 (see build_filtered_file in
+            // the ClearFin web app), so the extension is known here rather
+            // than sniffed from the response.
+            try FileManager.default.moveItem(
+                at: temporaryURL,
+                to: downloadFolder.appendingPathComponent("Media.mp4")
+            )
+        } catch {
+            logger.error("Error saving filtered media for: \(item.displayTitle) with error: \(error.localizedDescription)")
+            throw error
         }
     }
 
@@ -231,6 +318,46 @@ class DownloadTask: NSObject, ObservableObject {
         } catch {
             logger.error("Error saving item metadata: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - ClearFin filter marker
+
+    private var filterChoiceFile: URL? {
+        metadataFolder?.appendingPathComponent("ClearFin.json")
+    }
+
+    private struct StoredFilterChoice: Codable {
+        let filterChoice: FilterChoice
+    }
+
+    /// Records whether the stored media is the filtered copy or the
+    /// original, so playback doesn't have to guess (and can't ask the
+    /// server, which is unreachable when offline — the whole point).
+    private func saveFilterChoice(_ choice: FilterChoice) {
+        guard let metadataFolder, let filterChoiceFile else { return }
+
+        do {
+            try FileManager.default.createDirectory(at: metadataFolder, withIntermediateDirectories: true)
+
+            let data = try JSONEncoder().encode(StoredFilterChoice(filterChoice: choice))
+            try data.write(to: filterChoiceFile, options: .atomic)
+        } catch {
+            logger.error("Error saving ClearFin filter choice: \(error.localizedDescription)")
+        }
+    }
+
+    /// What's actually stored on disk for a completed download.
+    ///
+    /// Defaults to `.original` when the marker is missing — downloads made
+    /// before this feature existed are unfiltered, and treating an unknown
+    /// file as "already clean" would be the unsafe direction to guess.
+    var storedFilterChoice: FilterChoice {
+        guard let filterChoiceFile,
+              let data = FileManager.default.contents(atPath: filterChoiceFile.path),
+              let stored = try? JSONDecoder().decode(StoredFilterChoice.self, from: data)
+        else { return .original }
+
+        return stored.filterChoice
     }
 
     func getImageURL(name: String) -> URL? {

@@ -6,21 +6,34 @@
 // Copyright (c) 2026 Jellyfin & Jellyfin Contributors
 //
 
-import Defaults
 import JellyfinAPI
 import Logging
 import SwiftUI
 
 struct PlayButton: View {
 
-    @Default(.accentColor)
-    private var accentColor
-
     @ObservedObject
     var provider: ItemContentGroupProvider
 
+    /// Renders as a bare triangle with no label or fill, matching the other
+    /// action icons beside it.
+    ///
+    /// DECISION (2026-08): the tvOS detail page shows play as one icon in an
+    /// evenly-spaced row (play / shuffle / played / favourite / more), the
+    /// way the reference does. A labelled pill there was both visually
+    /// heavier than its neighbours and broke the even rhythm of the row.
+    /// Opt-in rather than default because the iOS headers still want a
+    /// labelled button, where it's the page's primary action.
+    var iconOnly: Bool = false
+
     @Router
     private var router
+
+    @FocusState
+    private var isPlayFocused: Bool
+
+    @FocusState
+    private var isVersionFocused: Bool
 
     private var mediaSource: String? {
         guard provider.mediaPlayerItemProvider?.item.mediaSources?.count ?? 0 > 1 else { return nil }
@@ -72,11 +85,10 @@ struct PlayButton: View {
                     noneStyle: nil
                 )
             } label: {
-                #if os(tvOS)
-                let shape: Rectangle = .rect
-                #else
-                let shape: RoundedRectangle = .rect(cornerRadius: 10, style: .circular)
-                #endif
+                let shape: RoundedRectangle = .rect(
+                    cornerRadius: ClearfinTheme.buttonRadius,
+                    style: .continuous
+                )
 
                 Label {
                     Text(L10n.version)
@@ -87,20 +99,19 @@ struct PlayButton: View {
                     #endif
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .backport
-                .glassEffect(
-                    .regular.selection(
-                        tint: .clear,
-                        foregroundColor: .primary
-                    ),
-                    in: shape
-                )
+                // Matches the play button beside it: flat fill, squared
+                // corners, no glass, and the same focus inversion.
+                .foregroundStyle(isVersionFocused ? ClearfinTheme.onAccent : .primary)
+                .background {
+                    shape.fill(isVersionFocused ? ClearfinTheme.accent : ClearfinTheme.raised)
+                }
+                .animation(ClearfinTheme.ease, value: isVersionFocused)
             }
-            .foregroundStyle(.primary, .secondary)
             .font(.title3)
             .fontWeight(.semibold)
             .menuStyle(.button)
             .labelStyle(.iconOnly)
+            .focused($isVersionFocused)
             .buttonStyle(BasicHoverButtonStyle())
             #if !os(tvOS)
                 .aspectRatio(1, contentMode: .fit)
@@ -118,30 +129,40 @@ struct PlayButton: View {
             HStack {
                 Image(systemName: "play.fill")
 
-                VStack(spacing: 2) {
-                    Text(provider.mediaPlayerItemProvider?.item.playButtonLabel ?? L10n.play)
+                if !iconOnly {
+                    VStack(spacing: 2) {
+                        Text(provider.mediaPlayerItemProvider?.item.playButtonLabel ?? L10n.play)
 
-                    if let mediaSource {
-                        Marquee(mediaSource, speed: 40, delay: 3, fade: 5)
-                            .font(.caption)
-                            .fontWeight(.medium)
+                        if let mediaSource {
+                            Marquee(mediaSource, speed: 40, delay: 3, fade: 5)
+                                .font(.caption)
+                                .fontWeight(.medium)
+                        }
                     }
                 }
             }
             .font(.callout)
             .fontWeight(.semibold)
+            .foregroundStyle(iconOnly && isPlayFocused ? ClearfinTheme.onAccent : .primary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .backport
-            .glassEffect(
-                .regular.selection(
-                    tint: accentColor,
-                    foregroundColor: accentColor.overlayColor
-                ),
-                in: .capsule
-            )
+            // Flat fill in a squared-off rectangle rather than a glass
+            // capsule. The glass treatment renders as a glossy pill on
+            // tvOS 26; Abyss keeps buttons rectangular and matte, reserving
+            // round shapes for tab bars.
+            //
+            // In icon-only mode there's no resting fill at all — the icon
+            // sits bare on the page like its neighbours, and focus inverts
+            // it to a solid near-white block.
+            .background {
+                RoundedRectangle(
+                    cornerRadius: ClearfinTheme.buttonRadius,
+                    style: .continuous
+                )
+                .fill(iconOnly ? (isPlayFocused ? ClearfinTheme.accent : .clear) : ClearfinTheme.raised)
+            }
+            .animation(ClearfinTheme.ease, value: isPlayFocused)
         }
-        .backport
-        .buttonBorderShape(.capsule)
+        .focused($isPlayFocused)
         .buttonStyle(BasicHoverButtonStyle())
         .coordinatedFocus(ItemView.Component.play)
         .contextMenu {
@@ -155,7 +176,7 @@ struct PlayButton: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: UIDevice.isTV ? 30 : 10) {
+        HStack(alignment: .center, spacing: UIDevice.isTV ? ClearfinTheme.actionButtonSpacing : 10) {
             playButton
 
             versionMenu

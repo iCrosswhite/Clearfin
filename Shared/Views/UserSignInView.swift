@@ -187,7 +187,7 @@ struct UserSignInView: View {
             .fontWeight(.semibold)
             .backport
             .buttonStyle(.glassProminent.shadow(false))
-            .tint(.jellyfinPurple)
+            .tint(.clearfinAccent)
             #if os(iOS)
                 .controlSize(.large)
                 .listRowSeparator(.hidden)
@@ -215,7 +215,7 @@ struct UserSignInView: View {
                 .fontWeight(.semibold)
                 .backport
                 .buttonStyle(.glassProminent.shadow(false))
-                .tint(.jellyfinPurple)
+                .tint(.clearfinAccent)
                 #if os(iOS)
                     .controlSize(.large)
                 #endif
@@ -225,6 +225,54 @@ struct UserSignInView: View {
                 .disabled(viewModel.state == .signingIn)
             }
         }
+
+        // DECISION (2026-09): tvOS gets its own access-policy picker here.
+        //
+        // On iOS the policy is set from a Security button in the navigation
+        // bar, which routes to `LocalUserAccessPolicyView` — a view compiled
+        // `#if os(iOS)` only. tvOS therefore had no way to set a policy while
+        // adding an account, so every account created on the Apple TV was
+        // saved with the `.none` default and no PIN, silently. For an app
+        // whose whole job is keeping a child out of the adult profile, that
+        // failed open and said nothing.
+        //
+        // Only the policy needs choosing here; the PIN itself is captured at
+        // save time, when `UserSignInViewModel._save` calls the
+        // authentication action with `createReason`. Setting `.requirePin` is
+        // enough to trigger that prompt.
+        //
+        // `.requireDeviceAuthentication` is excluded because tvOS has no
+        // device authentication — `handleDeviceAuthentication` throws
+        // outright there, so offering it would only produce a dead end.
+        #if os(tvOS)
+        // Laid out for the tvOS sign-in's plain VStack rather than a Form:
+        // `ListRowMenu` fills whatever height it is given, so it needs the
+        // same 75pt cap the sign-in buttons above use.
+        VStack(alignment: .leading, spacing: 10) {
+            ListRowMenu(
+                L10n.security,
+                subtitle: Text(accessPolicy.displayTitle)
+            ) {
+                Picker(L10n.security, selection: $accessPolicy) {
+                    ForEach(
+                        [LocalUserAccessPolicy.none, .requirePin],
+                        id: \.hashValue
+                    ) { policy in
+                        Text(policy.displayTitle)
+                            .tag(policy)
+                    }
+                }
+            }
+            .frame(maxHeight: 75)
+
+            if accessPolicy == .none {
+                Label(L10n.signInNoPinWarning, systemImage: "lock.open.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .animation(.linear, value: accessPolicy)
+        #endif
 
         if let disclaimer = viewModel.serverDisclaimer {
             Section(L10n.disclaimer) {

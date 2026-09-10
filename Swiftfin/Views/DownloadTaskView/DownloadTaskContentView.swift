@@ -28,7 +28,58 @@ extension DownloadTaskView {
         var downloadTask: DownloadTask
 
         @State
-        private var isPresentingVideoPlayerTypeError: Bool = false
+        private var isPresentingFilterChoice: Bool = false
+
+        @State
+        private var isCheckingForSegments: Bool = false
+
+        @State
+        private var playbackError: String?
+
+        /// Decides whether to ask filtered-vs-original before downloading.
+        ///
+        /// DECISION (2026-08): the choice is made here, at download time,
+        /// not at playback time like streaming. A downloaded movie is
+        /// watched away from home where the ClearFin server is
+        /// unreachable, so whatever lands on disk is final.
+        private func beginDownload() {
+            guard let itemID = downloadTask.item.id else { return }
+
+            isCheckingForSegments = true
+
+            Task {
+                defer { isCheckingForSegments = false }
+
+                do {
+                    let hasSegments = try await ClearFinService.hasSegments(itemID: itemID)
+
+                    if hasSegments {
+                        isPresentingFilterChoice = true
+                    } else {
+                        // Nothing flagged — the original file is already the
+                        // clean version, so there's nothing to choose between.
+                        downloadManager.download(task: downloadTask, filterChoice: .original)
+                    }
+                } catch {
+                    // Couldn't ask the server. Still offer the choice rather
+                    // than silently downloading the original: if they pick
+                    // filtered they'll get a clear reason why it failed, and
+                    // if they pick original that's now an informed decision.
+                    isPresentingFilterChoice = true
+                }
+            }
+        }
+
+        private func play() {
+            do {
+                let playbackItem = try MediaPlayerItem.buildOffline(for: downloadTask)
+                let manager = MediaPlayerManager(playbackItem: playbackItem)
+
+                router.route(to: .videoPlayer(manager: manager))
+            } catch {
+                playbackError = L10n.downloadUnplayable
+            }
+        }
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
@@ -47,10 +98,11 @@ extension DownloadTaskView {
                     switch downloadTask.state {
                     case .ready, .cancelled:
                         Button(L10n.download) {
-                            downloadManager.download(task: downloadTask)
+                            beginDownload()
                         }
                         .frame(maxWidth: 300)
                         .frame(height: 50)
+                        .disabled(isCheckingForSegments)
                     case let .downloading(progress):
                         HStack {
 //                            CircularProgressView(progress: progress)
@@ -74,39 +126,72 @@ extension DownloadTaskView {
                     case let .error(error):
                         VStack {
                             Button(L10n.retry) {
-                                downloadManager.download(task: downloadTask)
+                                beginDownload()
+                            }
+                            .frame(maxWidth: 300)
+                            .frame(height: 50)
+                            .disabled(isCheckingForSegments)
+
+                            Text(error.localizedDescription)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        }
+                    case .complete:
+                        VStack(spacing: 8) {
+                            Button(L10n.play) {
+                                play()
                             }
                             .frame(maxWidth: 300)
                             .frame(height: 50)
 
-                            Text(error.localizedDescription)
-                                .padding(.horizontal)
+                            // Downloads bake in the filter choice, so say
+                            // plainly which version is on this device —
+                            // there's no way to tell from the file itself.
+                            Label(
+                                downloadTask.storedFilterChoice == .filtered
+                                    ? L10n.downloadedFilteredVersion
+                                    : L10n.downloadedOriginalVersion,
+                                systemImage: downloadTask.storedFilterChoice == .filtered
+                                    ? "checkmark.shield"
+                                    : "exclamationmark.shield"
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                         }
-                    case .complete:
-                        Button(L10n.play) {
-                            if Defaults[.VideoPlayer.videoPlayerType] == .swiftfin {
-                                router.dismiss()
-//                                    router.route(to: .videoPlayer(manager: DownloadVideoPlayerManager(downloadTask: downloadTask)))
-                            } else {
-                                isPresentingVideoPlayerTypeError = true
-                            }
-                        }
-                        .frame(maxWidth: 300)
-                        .frame(height: 50)
                     }
                 }
             }
-            .alert(
-                L10n.error,
-                isPresented: $isPresentingVideoPlayerTypeError
+            .confirmationDialog(
+                downloadTask.item.displayTitle,
+                isPresented: $isPresentingFilterChoice,
+                titleVisibility: .visible
             ) {
-                Button {
-                    isPresentingVideoPlayerTypeError = false
-                } label: {
-                    Text(L10n.dismiss)
+                Button(L10n.downloadFiltered) {
+                    downloadManager.download(task: downloadTask, filterChoice: .filtered)
+                }
+
+                Button(L10n.downloadOriginal, role: .destructive) {
+                    downloadManager.download(task: downloadTask, filterChoice: .original)
                 }
             } message: {
-                Text(L10n.downloadedPlayerWarning)
+                Text(L10n.downloadFilterChoiceMessage)
+            }
+            .alert(
+                L10n.error,
+                isPresented: Binding(
+                    get: { playbackError != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            playbackError = nil
+                        }
+                    }
+                )
+            ) {
+                Button(L10n.dismiss) {
+                    playbackError = nil
+                }
+            } message: {
+                Text(playbackError ?? "")
             }
         }
     }

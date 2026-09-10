@@ -36,6 +36,44 @@ struct AppSettingsView: View {
     @StateObject
     private var viewModel = SettingsViewModel()
 
+    // DECISION (2026-09): the sign-out settings below are NOT individually
+    // locked, because this whole screen sits behind the adult PIN already —
+    // its only route in is the profile picker's Advanced menu, which is a
+    // `ParentalLockedMenu`. Gating here as well would demand the PIN twice in
+    // a row for one action.
+    //
+    // That holds only as long as `.appSettings` has exactly one entry point.
+    // Anything that routes here from somewhere unprotected must either be
+    // gated itself or bring the section-level lock back.
+
+    /// Presents the two stored background sign-out defaults as the single
+    /// choice they actually represent.
+    ///
+    /// `signOutOnBackground` and `backgroundSignOutInterval` were separate
+    /// controls — a toggle and a free-form duration picker — which made
+    /// "never sign out" reachable two different ways and gave the user a
+    /// minute-precision dial for a decision that doesn't need one. The
+    /// storage is unchanged so `UserSessionManager` keeps reading exactly
+    /// what it always did; only the presentation is collapsed.
+    private var backgroundSignOut: Binding<BackgroundSignOutInterval> {
+        Binding(
+            get: {
+                BackgroundSignOutInterval.resolve(
+                    isEnabled: signOutOnBackground,
+                    interval: backgroundSignOutInterval
+                )
+            },
+            set: { newValue in
+                if let interval = newValue.timeInterval {
+                    signOutOnBackground = true
+                    backgroundSignOutInterval = interval
+                } else {
+                    signOutOnBackground = false
+                }
+            }
+        )
+    }
+
     #if os(tvOS)
     private var selectedServer: ServerState? {
         viewModel.servers.first { server in
@@ -56,8 +94,17 @@ struct AppSettingsView: View {
         }
     }
 
+    private var backgroundSignOutPicker: some View {
+        Picker(L10n.signoutBackground, selection: backgroundSignOut) {
+            ForEach(BackgroundSignOutInterval.allCases) { interval in
+                Text(interval.displayTitle)
+                    .tag(interval)
+            }
+        }
+    }
+
     var body: some View {
-        Form(image: .jellyfinBlobBlue) {
+        Form(image: .clearfinLogo) {
 
             Section(L10n.swiftfin) {
                 ChevronButton(L10n.about) {
@@ -118,11 +165,16 @@ struct AppSettingsView: View {
             }
 
             Section {
-                Toggle(L10n.signoutBackground, isOn: $signOutOnBackground)
-
-                if signOutOnBackground {
-                    HourMinutePicker(title: L10n.duration, interval: $backgroundSignOutInterval)
+                #if os(tvOS)
+                ListRowMenu(
+                    L10n.signoutBackground,
+                    subtitle: Text(backgroundSignOut.wrappedValue.displayTitle)
+                ) {
+                    backgroundSignOutPicker
                 }
+                #else
+                backgroundSignOutPicker
+                #endif
             } footer: {
                 Text(L10n.signoutBackgroundFooter)
             }

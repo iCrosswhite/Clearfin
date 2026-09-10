@@ -1,0 +1,1215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ClearFin</title>
+    <style>
+        :root {
+            --bg: #111118;
+            --surface: #1c1c26;
+            --card: #252533;
+            --accent: #7b5cf0;
+            --accent-hover: #6a4de0;
+            --skip: #4ade80;
+            --mute: #fb923c;
+            --danger: #f87171;
+            --text: #f0f0f8;
+            --text-secondary: #8080a0;
+            --border: rgba(255,255,255,0.08);
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+
+        /* ── Header ── */
+        header {
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+        #back-btn {
+            display: none;
+            background: none;
+            border: none;
+            color: var(--accent);
+            font-size: 0.95rem;
+            cursor: pointer;
+            padding: 4px 0;
+            font-weight: 600;
+        }
+        header h1 { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.5px; }
+        header h1 span { color: var(--accent); }
+        #search {
+            margin-left: auto;
+            background: var(--card);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 8px 16px;
+            border-radius: 999px;
+            font-size: 0.9rem;
+            width: 220px;
+            outline: none;
+            transition: border-color 0.15s;
+        }
+        #search:focus { border-color: var(--accent); }
+        #search::placeholder { color: var(--text-secondary); }
+
+        /* ── Library ── */
+        #library-view { padding: 28px 24px; }
+        #movie-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+            gap: 14px;
+        }
+        .movie-card {
+            background: var(--surface);
+            border-radius: 10px;
+            overflow: hidden;
+            cursor: pointer;
+            transition: transform 0.18s, box-shadow 0.18s;
+        }
+        .movie-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+        }
+        .movie-poster {
+            width: 100%;
+            aspect-ratio: 2/3;
+            object-fit: cover;
+            display: block;
+            background: var(--card);
+        }
+        .movie-info { padding: 9px 10px 11px; }
+        .movie-title {
+            font-size: 0.8rem;
+            font-weight: 600;
+            line-height: 1.35;
+            overflow: hidden;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+        }
+        .movie-year { font-size: 0.72rem; color: var(--text-secondary); margin-top: 3px; }
+
+        /* ── Library tabs ── */
+        #lib-tabs { display: flex; gap: 4px; }
+        .lib-tab {
+            background: none;
+            border: 1px solid transparent;
+            color: var(--text-secondary);
+            padding: 6px 14px;
+            border-radius: 999px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: color 0.15s, background 0.15s, border-color 0.15s;
+        }
+        .lib-tab:hover { color: var(--text); }
+        .lib-tab.active {
+            color: var(--text);
+            background: var(--card);
+            border-color: var(--border);
+        }
+
+        /* ── Episodes ── */
+        #episodes-view { display: none; padding: 28px 24px; max-width: 760px; margin: 0 auto; }
+        #series-title { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.5px; margin-bottom: 22px; }
+        .season-label {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1.2px;
+            color: var(--text-secondary);
+            margin: 24px 0 10px;
+        }
+        .episode-row {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            background: var(--surface);
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-bottom: 8px;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .episode-row:hover { background: var(--card); }
+        .episode-num {
+            flex: none;
+            min-width: 46px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: var(--text-secondary);
+            font-variant-numeric: tabular-nums;
+        }
+        .episode-name { flex: 1; font-size: 0.9rem; font-weight: 600; }
+        /* Marks episodes that already have segments, so it's obvious at a
+           glance which ones still need reviewing. */
+        .episode-flag {
+            flex: none;
+            font-size: 0.7rem;
+            font-weight: 700;
+            color: var(--accent);
+        }
+
+        /* ── Detail ── */
+        #detail-view { display: none; padding: 32px 24px; max-width: 660px; margin: 0 auto; }
+        #detail-title { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.5px; line-height: 1.2; }
+        #detail-meta { color: var(--text-secondary); font-size: 0.9rem; margin-top: 5px; margin-bottom: 28px; }
+
+        .section-label {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1.2px;
+            color: var(--text-secondary);
+            margin-bottom: 10px;
+        }
+
+        /* ── Segments List ── */
+        #segments-list { margin-bottom: 32px; }
+        .segment-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: var(--surface);
+            border-radius: 8px;
+            padding: 11px 14px;
+            margin-bottom: 6px;
+        }
+        .badge {
+            font-size: 0.65rem;
+            font-weight: 800;
+            letter-spacing: 0.8px;
+            padding: 3px 7px;
+            border-radius: 4px;
+            flex-shrink: 0;
+        }
+        .badge-skip { background: rgba(74,222,128,0.15); color: var(--skip); }
+        .badge-mute { background: rgba(251,146,60,0.15); color: var(--mute); }
+        .seg-time { font-size: 0.88rem; font-family: 'SF Mono', 'Fira Code', monospace; flex: 1; }
+        .seg-delete {
+            background: none;
+            border: none;
+            color: var(--text-secondary);
+            cursor: pointer;
+            font-size: 1rem;
+            line-height: 1;
+            padding: 4px;
+            border-radius: 4px;
+            transition: color 0.15s;
+        }
+        .seg-delete:hover { color: var(--danger); }
+        .empty { color: var(--text-secondary); font-size: 0.9rem; padding: 14px 0; }
+
+        /* Whole row is clickable to load it into the form for editing. */
+        .segment-row { cursor: pointer; transition: background 0.15s, box-shadow 0.15s; }
+        .segment-row:hover { background: var(--card); }
+        .segment-row.editing {
+            background: var(--card);
+            box-shadow: inset 0 0 0 2px var(--accent);
+        }
+        .seg-hint {
+            font-size: 0.7rem;
+            color: var(--text-secondary);
+            flex-shrink: 0;
+        }
+
+        /* ── Review player ── */
+        #player-wrap { margin-bottom: 30px; }
+        #player {
+            width: 100%;
+            border-radius: 12px;
+            background: #000;
+            display: block;
+            aspect-ratio: 16 / 9;
+        }
+        #capture-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 10px;
+        }
+        .capture-btn {
+            border: none;
+            border-radius: 10px;
+            padding: 15px 10px;
+            font-size: 0.95rem;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            color: #fff;
+            transition: filter 0.15s, opacity 0.15s;
+        }
+        .capture-btn:hover:not(:disabled) { filter: brightness(1.12); }
+        .capture-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+        #begin-btn { background: var(--accent); }
+        #end-btn { background: #2f9e5e; }
+        #begin-btn.armed { background: var(--mute); color: #1a1108; }
+        .capture-time {
+            display: block;
+            font-size: 0.75rem;
+            font-weight: 600;
+            opacity: 0.85;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            margin-top: 3px;
+        }
+        #player-note {
+            font-size: 0.78rem;
+            color: var(--text-secondary);
+            margin-top: 9px;
+            line-height: 1.45;
+        }
+        #player-note.error { color: var(--danger); }
+
+        kbd {
+            display: inline-block;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-size: 0.68rem;
+            font-weight: 700;
+            line-height: 1;
+            padding: 3px 5px;
+            border-radius: 4px;
+            background: rgba(255,255,255,0.14);
+            border: 1px solid rgba(255,255,255,0.18);
+            color: inherit;
+            vertical-align: middle;
+        }
+        #shortcut-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-top: 11px;
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+        }
+        #shortcut-bar span { display: inline-flex; align-items: center; gap: 5px; }
+        #speed-label {
+            margin-left: auto;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 999px;
+            background: rgba(255,255,255,0.07);
+        }
+        /* Stands out whenever playback isn't at normal speed, so an
+           accidental W or R can't be mistaken for the video being broken. */
+        #speed-label.off-speed { background: var(--mute); color: #1a1108; }
+
+        /* ── Add Form ── */
+        #add-form { background: var(--surface); border-radius: 12px; padding: 20px; }
+        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+        .form-group label {
+            display: block;
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            color: var(--text-secondary);
+            margin-bottom: 6px;
+        }
+        .form-group input {
+            width: 100%;
+            background: var(--card);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 10px 13px;
+            border-radius: 7px;
+            font-size: 0.95rem;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            outline: none;
+            transition: border-color 0.15s;
+        }
+        .form-group input:focus { border-color: var(--accent); }
+
+        .toggle-group { display: flex; gap: 8px; }
+        .toggle-btn {
+            flex: 1;
+            padding: 10px 12px;
+            border-radius: 7px;
+            border: 1.5px solid var(--border);
+            background: none;
+            color: var(--text-secondary);
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .toggle-btn.active-skip { border-color: var(--skip); color: var(--skip); background: rgba(74,222,128,0.08); }
+        .toggle-btn.active-mute { border-color: var(--mute); color: var(--mute); background: rgba(251,146,60,0.08); }
+
+        #add-btn {
+            width: 100%;
+            margin-top: 16px;
+            padding: 12px;
+            background: var(--accent);
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.95rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        #add-btn:hover:not(:disabled) { background: var(--accent-hover); }
+        #add-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        #cancel-edit-btn {
+            width: 100%;
+            margin-top: 8px;
+            padding: 11px;
+            background: none;
+            color: var(--text-secondary);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: color 0.15s, border-color 0.15s;
+        }
+        #cancel-edit-btn:hover { color: var(--text); border-color: var(--text-secondary); }
+
+        /* ── Loading ── */
+        #loading { text-align: center; padding: 80px 24px; color: var(--text-secondary); }
+        .spin {
+            width: 36px; height: 36px;
+            border: 3px solid var(--border);
+            border-top-color: var(--accent);
+            border-radius: 50%;
+            animation: spin 0.75s linear infinite;
+            margin: 0 auto 16px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* ── Toast ── */
+        #toast {
+            position: fixed;
+            bottom: 28px;
+            left: 50%;
+            transform: translateX(-50%) translateY(90px);
+            background: #2a2a3a;
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 10px 22px;
+            border-radius: 999px;
+            font-size: 0.88rem;
+            font-weight: 500;
+            transition: transform 0.25s ease;
+            z-index: 200;
+            white-space: nowrap;
+        }
+        #toast.show { transform: translateX(-50%) translateY(0); }
+    </style>
+</head>
+<body>
+
+<header>
+    <button id="back-btn" onclick="goBack()">← Back</button>
+    <h1>Clear<span>Fin</span></h1>
+    <div id="lib-tabs">
+        <button class="lib-tab active" id="tab-movies" onclick="setLibrary('movies')">Movies</button>
+        <button class="lib-tab" id="tab-tv" onclick="setLibrary('tv')">TV Shows</button>
+    </div>
+    <input id="search" type="search" placeholder="Search movies…" oninput="filterLibrary(this.value)">
+</header>
+
+<div id="library-view">
+    <div id="loading"><div class="spin"></div>Loading library…</div>
+    <div id="movie-grid"></div>
+</div>
+
+<div id="episodes-view">
+    <h2 id="series-title"></h2>
+    <div id="episode-list"></div>
+</div>
+
+<div id="detail-view">
+    <h2 id="detail-title"></h2>
+    <p id="detail-meta"></p>
+
+    <p class="section-label">Review</p>
+    <div id="player-wrap">
+        <video id="player" controls preload="metadata" playsinline></video>
+        <div id="capture-row">
+            <button class="capture-btn" id="begin-btn" onclick="beginEdit()">
+                Begin Edit <kbd>I</kbd>
+                <span class="capture-time" id="begin-time-label">—</span>
+            </button>
+            <button class="capture-btn" id="end-btn" onclick="endEdit()" disabled>
+                End Edit <kbd>O</kbd>
+                <span class="capture-time" id="end-time-label">—</span>
+            </button>
+        </div>
+        <p id="shortcut-bar">
+            <span><kbd>I</kbd> mark in</span>
+            <span><kbd>O</kbd> mark out</span>
+            <span><kbd>S</kbd> back 2s</span>
+            <span><kbd>F</kbd> forward 2s</span>
+            <span><kbd>W</kbd> slower</span>
+            <span><kbd>E</kbd> play/pause · 1x</span>
+            <span><kbd>R</kbd> faster</span>
+            <span id="speed-label">1x</span>
+        </p>
+        <p id="player-note">
+            Press <strong>Begin Edit</strong> where the segment should start and
+            <strong>End Edit</strong> where it should stop. It saves using the
+            Skip/Mute setting below, then you can click the segment to fine-tune it.
+        </p>
+    </div>
+
+    <p class="section-label">Segments</p>
+    <div id="segments-list"></div>
+
+    <p class="section-label" id="form-label">Add Segment</p>
+    <div id="add-form">
+        <div class="form-row">
+            <div class="form-group">
+                <label>Start</label>
+                <input id="start-time" type="text" placeholder="H:MM:SS.T" value="0:00:00">
+            </div>
+            <div class="form-group">
+                <label>End</label>
+                <input id="end-time" type="text" placeholder="H:MM:SS.T" value="0:00:00">
+            </div>
+        </div>
+        <div class="form-group">
+            <label>Action</label>
+            <div class="toggle-group">
+                <button class="toggle-btn active-skip" id="btn-skip" onclick="setAction('skip')">⏭ Skip</button>
+                <button class="toggle-btn" id="btn-mute" onclick="setAction('mute')">🔇 Mute</button>
+            </div>
+        </div>
+        <button id="add-btn" onclick="saveSegment()">Add Segment</button>
+        <button id="cancel-edit-btn" onclick="cancelEdit()" style="display:none">Cancel</button>
+    </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+    let movies = [];
+    let currentItem = null;
+
+    /* ── Library browsing state ──
+       `libraryKind` is which tab is showing; `seriesList` caches the shows so
+       switching tabs doesn't refetch. `currentSeries` is set while looking at
+       one show's episodes, and is what tells goBack() whether "Back" means
+       "out of this episode" or "out of this series". */
+    let libraryKind = 'movies';
+    let seriesList = [];
+    let currentSeries = null;
+    let currentAction = 'skip';
+    // Segment currently loaded into the form for editing (null = adding new).
+    let editingSegmentId = null;
+    // Playhead position captured by "Begin Edit", awaiting an "End Edit".
+    let pendingStartSeconds = null;
+
+    /* ── Time utilities ── */
+    /* Accepts H:MM:SS, H:MM:SS.T, M:SS, M:SS.T or plain seconds. The final
+       component is parsed as a float so tenths survive — the database stores
+       ticks (10,000,000 per second), so sub-second precision was always
+       available, it was only ever the UI throwing it away. */
+    function parseTime(str) {
+        const parts = str.trim().split(':').map(Number);
+        if (parts.some(isNaN)) return NaN;
+
+        let s = 0;
+        if (parts.length === 3) s = parts[0] * 3600 + parts[1] * 60 + parts[2];
+        else if (parts.length === 2) s = parts[0] * 60 + parts[1];
+        else s = parts[0];
+
+        // Round to the nearest tenth so a typed value round-trips exactly.
+        return Math.round(s * 10) * 1_000_000;
+    }
+
+    function formatTicks(ticks) {
+        const totalTenths = Math.round(ticks / 1_000_000);
+        const t = Math.floor(totalTenths / 10);
+        const tenth = totalTenths % 10;
+        const h = Math.floor(t / 3600);
+        const m = Math.floor((t % 3600) / 60);
+        const s = t % 60;
+        const mm = String(m).padStart(2, '0');
+        const ss = String(s).padStart(2, '0');
+        return h > 0 ? `${h}:${mm}:${ss}.${tenth}` : `${m}:${ss}.${tenth}`;
+    }
+
+    /* Seconds → H:MM:SS.T, matching what the form inputs expect so a captured
+       time can be typed over directly. */
+    function formatSeconds(sec) {
+        const totalTenths = Math.max(0, Math.round(sec * 10));
+        const t = Math.floor(totalTenths / 10);
+        const tenth = totalTenths % 10;
+        const h = Math.floor(t / 3600);
+        const m = Math.floor((t % 3600) / 60);
+        const s = t % 60;
+        return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenth}`;
+    }
+
+    function formatRuntime(ticks) {
+        if (!ticks) return '';
+        const minutes = Math.round(ticks / 600_000_000);
+        const h = Math.floor(minutes / 60), m = minutes % 60;
+        return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    }
+
+    /* ── Action toggle ── */
+    function setAction(action) {
+        currentAction = action;
+        document.getElementById('btn-skip').className =
+            'toggle-btn' + (action === 'skip' ? ' active-skip' : '');
+        document.getElementById('btn-mute').className =
+            'toggle-btn' + (action === 'mute' ? ' active-mute' : '');
+    }
+
+    /* ── Library ── */
+    async function loadMovies() {
+        const res = await fetch('/api/movies');
+        if (!res.ok) { showError('Could not connect to Jellyfin. Check your API key.'); return; }
+        const data = await res.json();
+        movies = data.Items || [];
+        document.getElementById('loading').style.display = 'none';
+        renderCards(movies);
+    }
+
+    // Shared by both tabs — a series card and a movie card look identical,
+    // they just lead somewhere different.
+    function renderCards(list) {
+        const grid = document.getElementById('movie-grid');
+        grid.innerHTML = list.map((m, i) => `
+            <div class="movie-card" data-index="${i}">
+                <img class="movie-poster" src="/api/image/${m.Id}" alt="" loading="lazy"
+                     onerror="this.style.minHeight='195px'">
+                <div class="movie-info">
+                    <div class="movie-title">${esc(m.Name)}</div>
+                    <div class="movie-year">${m.ProductionYear || ''}</div>
+                </div>
+            </div>
+        `).join('');
+        grid.querySelectorAll('.movie-card').forEach(card => {
+            const m = list[parseInt(card.dataset.index)];
+            card.addEventListener('click', () => {
+                if (libraryKind === 'tv') {
+                    openSeries(m);
+                } else {
+                    openMovie(m.Id, m.Name, m.ProductionYear || 0, m.RunTimeTicks || 0);
+                }
+            });
+        });
+    }
+
+    function filterLibrary(q) {
+        const needle = q.toLowerCase();
+        const source = libraryKind === 'movies' ? movies : seriesList;
+        renderCards(source.filter(m => m.Name.toLowerCase().includes(needle)));
+    }
+
+    function showError(msg) {
+        const el = document.getElementById('loading');
+        el.style.display = 'block';
+        el.innerHTML = `<p style="color:var(--danger)">${msg}</p>`;
+    }
+
+    /* ── TV ──
+       Series and movies share the poster grid; only what a card opens
+       differs. Episodes get a list rather than a grid because the useful
+       information is the number and title, not the artwork. */
+    async function setLibrary(kind) {
+        if (kind === libraryKind && !currentSeries) return;
+        libraryKind = kind;
+        currentSeries = null;
+
+        document.getElementById('tab-movies').classList.toggle('active', kind === 'movies');
+        document.getElementById('tab-tv').classList.toggle('active', kind === 'tv');
+        document.getElementById('search').placeholder =
+            kind === 'movies' ? 'Search movies…' : 'Search shows…';
+        document.getElementById('search').value = '';
+
+        showLibrary();
+
+        if (kind === 'tv' && seriesList.length === 0) {
+            document.getElementById('loading').style.display = 'block';
+            const res = await fetch('/api/series');
+            if (!res.ok) { showError('Could not load TV shows.'); return; }
+            seriesList = (await res.json()).Items || [];
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        renderCards(kind === 'movies' ? movies : seriesList);
+    }
+
+    async function openSeries(s) {
+        currentSeries = s;
+        document.getElementById('library-view').style.display = 'none';
+        document.getElementById('detail-view').style.display = 'none';
+        document.getElementById('episodes-view').style.display = 'block';
+        document.getElementById('back-btn').style.display = 'inline';
+        document.getElementById('search').style.display = 'none';
+        document.getElementById('lib-tabs').style.display = 'none';
+        document.getElementById('series-title').textContent = s.Name;
+
+        const list = document.getElementById('episode-list');
+        list.innerHTML = '<div class="spin"></div>';
+
+        const res = await fetch(`/api/episodes/${s.Id}`);
+        if (!res.ok) { list.innerHTML = '<p style="color:var(--danger)">Could not load episodes.</p>'; return; }
+        const eps = (await res.json()).Items || [];
+
+        // Which episodes already have segments, so the ones still needing a
+        // pass are obvious. One request for the whole set — asking per
+        // episode would be 155 round trips to the Pi for a decoration.
+        let flagged = new Set();
+        try {
+            const r = await fetch('/api/segments-summary');
+            if (r.ok) flagged = new Set((await r.json()).ItemIds || []);
+        } catch (_) { /* flags are a nicety, not worth failing the page over */ }
+
+        let html = '', season = null;
+        eps.forEach((e, i) => {
+            if (e.ParentIndexNumber !== season) {
+                season = e.ParentIndexNumber;
+                html += `<p class="season-label">${season === 0 ? 'Specials' : 'Season ' + season}</p>`;
+            }
+            const n = e.IndexNumber == null ? '—' : `E${String(e.IndexNumber).padStart(2, '0')}`;
+            html += `
+                <div class="episode-row" data-index="${i}">
+                    <span class="episode-num">${n}</span>
+                    <span class="episode-name">${esc(e.Name || 'Untitled')}</span>
+                    <span class="episode-flag">${flagged.has(e.Id) ? '● edited' : ''}</span>
+                </div>`;
+        });
+        list.innerHTML = html || '<p>No episodes found.</p>';
+
+        list.querySelectorAll('.episode-row').forEach(row => {
+            const e = eps[parseInt(row.dataset.index)];
+            row.addEventListener('click', () => {
+                const label = `${s.Name} — S${String(e.ParentIndexNumber ?? 0).padStart(2, '0')}` +
+                    `E${String(e.IndexNumber ?? 0).padStart(2, '0')} · ${e.Name || 'Untitled'}`;
+                openMovie(e.Id, label, 0, e.RunTimeTicks || 0);
+            });
+        });
+    }
+
+    /* Back means one step, not all the way home: from an episode it returns
+       to that series' episode list, not the shows grid. */
+    function goBack() {
+        const inDetail = document.getElementById('detail-view').style.display === 'block';
+        if (inDetail && currentSeries) {
+            stopPlayer();
+            openSeries(currentSeries);
+        } else {
+            showLibrary();
+        }
+    }
+
+    /* ── Movie detail ── */
+    async function openMovie(id, name, year, runtimeTicks) {
+        currentItem = { id, name, year, runtimeTicks };
+        document.getElementById('library-view').style.display = 'none';
+        document.getElementById('episodes-view').style.display = 'none';
+        document.getElementById('detail-view').style.display = 'block';
+        document.getElementById('back-btn').style.display = 'inline';
+        document.getElementById('search').style.display = 'none';
+        document.getElementById('lib-tabs').style.display = 'none';
+        document.getElementById('detail-title').textContent =
+            name + (year ? ` (${year})` : '');
+        document.getElementById('detail-meta').textContent = formatRuntime(runtimeTicks);
+
+        cancelEdit(false);
+        resetCapture();
+
+        setupPlayer(id);
+
+        await loadSegments();
+    }
+
+    function stopPlayer() {
+        const player = document.getElementById('player');
+        // Stop the download and free the connection — without clearing src the
+        // browser keeps streaming the file in the background.
+        clearTimeout(previewPollTimer);
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+        currentItem = null;
+        resetCapture();
+    }
+
+    function showLibrary() {
+        stopPlayer();
+        currentSeries = null;
+
+        document.getElementById('detail-view').style.display = 'none';
+        document.getElementById('episodes-view').style.display = 'none';
+        document.getElementById('library-view').style.display = 'block';
+        document.getElementById('back-btn').style.display = 'none';
+        document.getElementById('search').style.display = 'block';
+        document.getElementById('lib-tabs').style.display = 'flex';
+    }
+
+    /* ── Segments ── */
+    async function loadSegments() {
+        const res = await fetch(`/api/segments/${currentItem.id}`);
+        const data = res.ok ? await res.json() : { Items: [] };
+        renderSegments(data.Items || []);
+    }
+
+    function renderSegments(segs) {
+        const el = document.getElementById('segments-list');
+        if (!segs.length) {
+            el.innerHTML = '<p class="empty">No segments yet. Add one below.</p>';
+            return;
+        }
+        segs.sort((a, b) => a.StartTicks - b.StartTicks);
+        el.innerHTML = segs.map((s, i) => {
+            const mute = s.Type === 'Commercial';
+            const isEditing = s.Id === editingSegmentId;
+            return `
+                <div class="segment-row ${isEditing ? 'editing' : ''}" data-index="${i}" title="Click to edit">
+                    <span class="badge ${mute ? 'badge-mute' : 'badge-skip'}">${mute ? 'MUTE' : 'SKIP'}</span>
+                    <span class="seg-time">${formatTicks(s.StartTicks)} → ${formatTicks(s.EndTicks)}</span>
+                    <span class="seg-hint">${isEditing ? 'editing…' : ''}</span>
+                    <button class="seg-delete" data-delete="${s.Id}" title="Remove">✕</button>
+                </div>`;
+        }).join('');
+
+        // Listeners rather than inline onclick so the segment object can be
+        // passed straight through without re-encoding it into an attribute.
+        el.querySelectorAll('.segment-row').forEach(row => {
+            const seg = segs[parseInt(row.dataset.index)];
+
+            row.addEventListener('click', event => {
+                if (event.target.closest('.seg-delete')) return;
+                startEditing(seg);
+            });
+        });
+
+        el.querySelectorAll('.seg-delete').forEach(btn => {
+            btn.addEventListener('click', () => deleteSegment(btn.dataset.delete));
+        });
+    }
+
+    /* ── Edit existing segment ── */
+    function startEditing(seg) {
+        editingSegmentId = seg.Id;
+
+        document.getElementById('start-time').value = formatTicks(seg.StartTicks);
+        document.getElementById('end-time').value = formatTicks(seg.EndTicks);
+        setAction(seg.Type === 'Commercial' ? 'mute' : 'skip');
+
+        document.getElementById('form-label').textContent = 'Edit Segment';
+        document.getElementById('add-btn').textContent = 'Save Changes';
+        document.getElementById('cancel-edit-btn').style.display = 'block';
+
+        loadSegments();
+        document.getElementById('add-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    /* `reload` is skipped by callers that reload the list themselves, so the
+       segment rows aren't fetched and re-rendered twice in a row. */
+    function cancelEdit(reload = true) {
+        editingSegmentId = null;
+        document.getElementById('start-time').value = '0:00:00';
+        document.getElementById('end-time').value = '0:00:00';
+        document.getElementById('form-label').textContent = 'Add Segment';
+        document.getElementById('add-btn').textContent = 'Add Segment';
+        document.getElementById('cancel-edit-btn').style.display = 'none';
+        if (reload && currentItem) loadSegments();
+    }
+
+    /* Handles both adding a new segment and saving edits to an existing one,
+       so the form has a single submit path. */
+    async function saveSegment() {
+        const startTicks = parseTime(document.getElementById('start-time').value);
+        const endTicks   = parseTime(document.getElementById('end-time').value);
+
+        if (isNaN(startTicks) || isNaN(endTicks)) { toast('Invalid time format'); return; }
+        if (startTicks >= endTicks) { toast('End must be after start'); return; }
+
+        const isEditing = editingSegmentId !== null;
+        const btn = document.getElementById('add-btn');
+        const originalLabel = isEditing ? 'Save Changes' : 'Add Segment';
+
+        btn.disabled = true; btn.textContent = 'Saving…';
+
+        try {
+            const body = {
+                ItemId: currentItem.id,
+                Type: currentAction === 'mute' ? 'Commercial' : 'Intro',
+                StartTicks: startTicks,
+                EndTicks: endTicks,
+            };
+
+            const res = await fetch(
+                isEditing ? `/api/segments/${editingSegmentId}` : '/api/segments',
+                {
+                    method: isEditing ? 'PUT' : 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                }
+            );
+
+            if (res.ok) {
+                editingSegmentId = null;
+                document.getElementById('start-time').value = '0:00:00';
+                document.getElementById('end-time').value = '0:00:00';
+                document.getElementById('form-label').textContent = 'Add Segment';
+                document.getElementById('cancel-edit-btn').style.display = 'none';
+                await loadSegments();
+                toast(isEditing ? 'Segment updated ✓' : 'Segment added ✓');
+            } else {
+                toast('Error ' + res.status + ': ' + await res.text());
+            }
+        } finally {
+            btn.disabled = false;
+            btn.textContent = editingSegmentId !== null ? 'Save Changes' : originalLabel;
+        }
+    }
+
+    async function deleteSegment(id) {
+        await fetch(`/api/segments/${id}`, { method: 'DELETE' });
+        if (editingSegmentId === id) cancelEdit(false);
+        await loadSegments();
+        toast('Segment removed');
+    }
+
+    /* ── Review player setup ──
+       The library is H.264/AAC in MKV — codecs browsers accept, in a
+       container they don't. The server remuxes to MP4 (stream copy, no
+       re-encode) and caches the result, but a full movie takes a minute or
+       two, so this drives that as a background job with polling rather than
+       hanging the page on one very long request. */
+    let previewPollTimer = null;
+
+    function setPlayerNote(html, isError = false) {
+        const note = document.getElementById('player-note');
+        note.innerHTML = html;
+        note.classList.toggle('error', isError);
+    }
+
+    function setCaptureEnabled(enabled) {
+        document.getElementById('begin-btn').disabled = !enabled;
+        if (!enabled) document.getElementById('end-btn').disabled = true;
+    }
+
+    const DEFAULT_PLAYER_NOTE =
+        'Press <strong>Begin Edit</strong> where the segment should start and ' +
+        '<strong>End Edit</strong> where it should stop. It saves using the ' +
+        'Skip/Mute setting below, then you can click the segment to fine-tune it.';
+
+    function attachStream(id) {
+        const player = document.getElementById('player');
+        player.onerror = () => {
+            setPlayerNote(
+                "The browser still couldn't play this file. Timecodes can be typed in manually below.",
+                true
+            );
+        };
+        player.src = `/api/stream/${id}?t=${Date.now()}`;
+        player.load();
+        setCaptureEnabled(true);
+        setPlayerNote(DEFAULT_PLAYER_NOTE);
+    }
+
+    async function setupPlayer(id) {
+        clearTimeout(previewPollTimer);
+
+        const player = document.getElementById('player');
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+        // Don't let a 4x rate carry over from the previous movie.
+        setSpeed(1);
+        setCaptureEnabled(false);
+        setPlayerNote('Checking this file…');
+
+        let res;
+        try {
+            res = await fetch(`/api/preview/${id}/status`);
+        } catch {
+            setPlayerNote('Could not reach the Clearfin server.', true);
+            return;
+        }
+
+        const data = await res.json();
+
+        // Guard against a slow response landing after the user has already
+        // navigated to a different movie.
+        if (!currentItem || currentItem.id !== id) return;
+
+        switch (data.state) {
+            case 'direct':
+            case 'ready':
+                attachStream(id);
+                break;
+
+            case 'building':
+                setPlayerNote('Preparing this movie for review… this takes a minute or two the first time.');
+                pollPreview(id);
+                break;
+
+            case 'none':
+                setPlayerNote('Preparing this movie for review… this takes a minute or two the first time. It only happens once per movie.');
+                try {
+                    await fetch(`/api/preview/${id}`, { method: 'POST' });
+                } catch {
+                    setPlayerNote('Could not start preparing this file.', true);
+                    return;
+                }
+                pollPreview(id);
+                break;
+
+            default:
+                setPlayerNote(
+                    'This file can\'t be prepared for review' +
+                    (data.error ? ` — ${esc(data.error)}` : '') +
+                    '. Timecodes can still be typed in manually below.',
+                    true
+                );
+        }
+    }
+
+    function pollPreview(id) {
+        clearTimeout(previewPollTimer);
+
+        previewPollTimer = setTimeout(async () => {
+            if (!currentItem || currentItem.id !== id) return;
+
+            let data;
+            try {
+                data = await (await fetch(`/api/preview/${id}/status`)).json();
+            } catch {
+                pollPreview(id);
+                return;
+            }
+
+            if (!currentItem || currentItem.id !== id) return;
+
+            if (data.state === 'ready' || data.state === 'direct') {
+                attachStream(id);
+                toast('Ready for review ✓');
+            } else if (data.state === 'building') {
+                pollPreview(id);
+            } else {
+                setPlayerNote(
+                    'Preparing this file failed' +
+                    (data.error ? ` — ${esc(data.error)}` : '') +
+                    '. Timecodes can still be typed in manually below.',
+                    true
+                );
+            }
+        }, 3000);
+    }
+
+    /* ── Review player capture ── */
+    function beginEdit() {
+        const player = document.getElementById('player');
+        pendingStartSeconds = player.currentTime;
+
+        document.getElementById('begin-time-label').textContent = formatSeconds(pendingStartSeconds);
+        document.getElementById('begin-btn').classList.add('armed');
+        document.getElementById('end-btn').disabled = false;
+        document.getElementById('end-time-label').textContent = '—';
+
+        toast('Start marked at ' + formatSeconds(pendingStartSeconds));
+    }
+
+    async function endEdit() {
+        if (pendingStartSeconds === null) return;
+
+        const player = document.getElementById('player');
+        const endSeconds = player.currentTime;
+
+        if (endSeconds <= pendingStartSeconds) {
+            toast('End must be after start — keep playing, then press End Edit');
+            return;
+        }
+
+        document.getElementById('end-time-label').textContent = formatSeconds(endSeconds);
+
+        const endBtn = document.getElementById('end-btn');
+        endBtn.disabled = true;
+
+        try {
+            const res = await fetch('/api/segments', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    ItemId: currentItem.id,
+                    Type: currentAction === 'mute' ? 'Commercial' : 'Intro',
+                    // Rounded to tenths, matching the precision the H:MM:SS.T
+                    // form fields can represent — so a captured value survives
+                    // a later edit unchanged instead of being silently altered.
+                    StartTicks: Math.round(pendingStartSeconds * 10) * 1_000_000,
+                    EndTicks: Math.round(endSeconds * 10) * 1_000_000,
+                }),
+            });
+
+            if (res.ok) {
+                await loadSegments();
+                toast('Segment captured ✓');
+            } else {
+                toast('Error ' + res.status + ': ' + await res.text());
+            }
+        } finally {
+            pendingStartSeconds = null;
+            document.getElementById('begin-btn').classList.remove('armed');
+            document.getElementById('begin-time-label').textContent = '—';
+        }
+    }
+
+    function resetCapture() {
+        pendingStartSeconds = null;
+        document.getElementById('begin-btn').classList.remove('armed');
+        document.getElementById('begin-time-label').textContent = '—';
+        document.getElementById('end-time-label').textContent = '—';
+        document.getElementById('end-btn').disabled = true;
+    }
+
+    /* ── Playback speed ──
+       W / E / R sit directly above S / D / F on a QWERTY keyboard, so the
+       whole review workflow stays under the left hand: W-E-R for speed,
+       S-F for seeking, I-O for marking.
+
+       Browsers mute audio outside roughly 0.25x–4x, so the ladder stops
+       there rather than offering speeds where the sound silently vanishes. */
+    const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+
+    function currentSpeedIndex(player) {
+        // Nearest step, so a rate set outside these buttons still steps sanely.
+        let best = 0, bestGap = Infinity;
+        SPEED_STEPS.forEach((s, i) => {
+            const gap = Math.abs(s - player.playbackRate);
+            if (gap < bestGap) { bestGap = gap; best = i; }
+        });
+        return best;
+    }
+
+    function setSpeed(rate) {
+        const player = document.getElementById('player');
+        player.playbackRate = rate;
+        document.getElementById('speed-label').textContent = rate === 1 ? '1x' : `${rate}x`;
+        document.getElementById('speed-label').classList.toggle('off-speed', rate !== 1);
+        return rate;
+    }
+
+    function stepSpeed(direction) {
+        const player = document.getElementById('player');
+        const next = Math.min(
+            SPEED_STEPS.length - 1,
+            Math.max(0, currentSpeedIndex(player) + direction)
+        );
+        toast(`Speed ${setSpeed(SPEED_STEPS[next])}x`);
+    }
+
+    /* E — back to normal: reset to 1x and toggle play/pause. */
+    function toggleNormalSpeed() {
+        const player = document.getElementById('player');
+        setSpeed(1);
+
+        if (player.paused) {
+            player.play();
+            toast('Play · 1x');
+        } else {
+            player.pause();
+            toast('Paused · 1x');
+        }
+    }
+
+    /* Nudge the playhead, clamped to the media bounds. */
+    function nudge(seconds) {
+        const player = document.getElementById('player');
+        if (!player.duration || isNaN(player.duration)) return;
+
+        player.currentTime = Math.min(
+            Math.max(0, player.currentTime + seconds),
+            player.duration
+        );
+
+        toast((seconds < 0 ? '◀ ' : '▶ ') + formatSeconds(player.currentTime));
+    }
+
+    /* ── Keyboard shortcuts (Final Cut style) ──
+       I = mark in, O = mark out, S = back 2s, F = forward 2s.
+
+       Only active on the detail view, and deliberately inert while a text
+       field has focus — otherwise typing a timecode into the start/end
+       inputs would fire these instead of entering characters. Modifier
+       combos are left alone so browser shortcuts (⌘F, ⌘S…) still work. */
+    const SHORTCUT_NUDGE_SECONDS = 2;
+
+    document.addEventListener('keydown', event => {
+        if (!currentItem) return;
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+        const target = event.target;
+        if (target && (
+            target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable
+        )) return;
+
+        switch (event.key.toLowerCase()) {
+            case 'i':
+                event.preventDefault();
+                beginEdit();
+                break;
+            case 'o':
+                event.preventDefault();
+                if (document.getElementById('end-btn').disabled) {
+                    toast('Press I to mark the start first');
+                } else {
+                    endEdit();
+                }
+                break;
+            case 's':
+                event.preventDefault();
+                nudge(-SHORTCUT_NUDGE_SECONDS);
+                break;
+            case 'f':
+                // preventDefault also stops the browser's own "f = fullscreen"
+                // handling when the video element happens to have focus.
+                event.preventDefault();
+                nudge(SHORTCUT_NUDGE_SECONDS);
+                break;
+            case 'w':
+                event.preventDefault();
+                stepSpeed(-1);
+                break;
+            case 'r':
+                event.preventDefault();
+                stepSpeed(1);
+                break;
+            case 'e':
+                event.preventDefault();
+                toggleNormalSpeed();
+                break;
+        }
+    });
+
+    /* ── Toast ── */
+    let toastTimer;
+    function toast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+    }
+
+    function esc(s) {
+        return String(s)
+            .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+            .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    loadMovies();
+</script>
+</body>
+</html>

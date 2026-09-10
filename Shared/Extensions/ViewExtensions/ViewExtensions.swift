@@ -235,7 +235,9 @@ extension View {
     }
 
     @ViewBuilder
-    func letterPickerBar(filterViewModel: FilterViewModel?) -> some View {
+    func letterPickerBar(
+        filterViewModel: FilterViewModel?
+    ) -> some View {
         modifier(
             LetterPickerBarModifier(viewModel: filterViewModel)
         )

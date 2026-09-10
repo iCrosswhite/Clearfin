@@ -56,7 +56,13 @@ struct CinematicItemSelector<Item: Poster, TopContent: View>: View {
 
     var body: some View {
         CinematicContentGroupContainer {
-            VStack(alignment: .leading, spacing: 10) {
+            // Generous gap between the title block and the poster row.
+            //
+            // The content is bottom-aligned, so widening this lifts the
+            // logo/metadata/play group upward and opens a band of clear
+            // backdrop between it and the posters — which is the whole
+            // point of having a full-bleed hero image.
+            VStack(alignment: .leading, spacing: 56) {
 
                 if let selectedItem {
                     topContent(selectedItem)
@@ -72,7 +78,17 @@ struct CinematicItemSelector<Item: Poster, TopContent: View>: View {
                 ) { item, _ in
                     action(item)
                 }
-                .frame(height: 400)
+                // Sized to the row's actual content rather than the old
+                // hardcoded 400.
+                //
+                // Posters render ~317pt wide, so ~178pt tall at 16:9, plus
+                // roughly 50pt of title beneath — about 228pt in total. The
+                // extra ~170pt of the old frame was empty, and because this
+                // whole block is bottom-aligned that emptiness sat *under*
+                // the posters, holding everything higher up the screen and
+                // hiding the backdrop. This was the real cause of the gap,
+                // not the container's height.
+                .frame(height: 270)
             }
         }
         .background(alignment: .top) {
@@ -85,6 +101,14 @@ struct CinematicItemSelector<Item: Poster, TopContent: View>: View {
                         EmptyView()
                     }
                     .aspectRatio(contentMode: .fill)
+                // NOT `clearfinBackdrop()`. Abyss's heavy blur/dim rule
+                // targets `#itemDetailPage .backdropImage` — the detail
+                // page — while the Spotlight home banner shows its
+                // backdrop clean and bright, carrying the whole top of
+                // the screen. Dimming it here made the hero murky and
+                // lost the point of having a cinematic image at all.
+                // The gradient mask below already darkens just the lower
+                // portion, where the text and poster row sit.
             }
             .overlay {
                 Color.black

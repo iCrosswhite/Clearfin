@@ -54,8 +54,6 @@ struct CustomizeSettingsView: View {
     private var recentlyAddedPosterType
     @Default(.Customization.latestInLibraryPosterType)
     private var latestInLibraryPosterType
-    @Default(.Customization.similarPosterType)
-    private var similarPosterType
     @Default(.Customization.searchPosterType)
     private var searchPosterType
 
@@ -272,7 +270,11 @@ struct CustomizeSettingsView: View {
 
             PlatformPicker(L10n.latestWithString(L10n.library.localizedLowercase), selection: $latestInLibraryPosterType)
 
-            PlatformPicker(L10n.recommended, selection: $similarPosterType)
+            // DECISION (2026-08): no "Recommended" picker — that row was
+            // removed from the item detail page (see
+            // ItemContentGroupProvider), so this setting had nothing left to
+            // affect. The `similarPosterType` default is kept so restoring
+            // the row restores its setting too.
 
             PlatformPicker(L10n.search, selection: $searchPosterType)
         }

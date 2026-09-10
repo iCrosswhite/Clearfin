@@ -79,19 +79,27 @@ struct CinematicSelectionContentGroup: ContentGroup {
             ) { item in
                 router.route(to: .item(item: item))
             } topContent: { item in
-                ImageView(itemSelectorImageSource(for: item))
-                    .placeholder { _ in
-                        EmptyView()
-                    }
-                    .failure {
-                        Text(item.displayTitle)
-                            .font(.largeTitle)
-                            .fontWeight(.semibold)
-                    }
-                    .edgePadding(.leading)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(height: CinematicSelectionLayout.logoMaxHeight, alignment: .bottomLeading)
-                    .frame(maxWidth: CinematicSelectionLayout.logoMaxWidth)
+                VStack(alignment: .leading, spacing: 18) {
+                    ImageView(itemSelectorImageSource(for: item))
+                        .placeholder { _ in
+                            EmptyView()
+                        }
+                        .failure {
+                            Text(item.displayTitle)
+                                .font(.largeTitle)
+                                .fontWeight(.semibold)
+                        }
+                        .aspectRatio(contentMode: .fit)
+                        .frame(height: CinematicSelectionLayout.logoMaxHeight, alignment: .bottomLeading)
+                        .frame(maxWidth: CinematicSelectionLayout.logoMaxWidth, alignment: .leading)
+
+                    // Metadata pills, overview and a resume button — the
+                    // Abyss "Spotlight" banner treatment. Previously the
+                    // hero showed a logo and nothing else.
+                    CinematicHeroDetail(item: item)
+                }
+                .edgePadding(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .preference(
                 key: ContentGroupCustomizationKey.self,

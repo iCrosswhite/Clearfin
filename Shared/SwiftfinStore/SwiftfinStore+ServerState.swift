@@ -117,14 +117,15 @@ extension ServerState {
         }
     }
 
+    /// Upstream Swiftfin compares the connected server's version against
+    /// `client.version` from the JellyfinAPI SDK package, which tracks the
+    /// Jellyfin API spec the SDK was generated against — not this app's own
+    /// version. That produces a false "incompatible" warning for Clearfin,
+    /// which targets one specific, already-confirmed-working family server
+    /// (Jellyfin 10.11.11). Since Clearfin isn't distributed for arbitrary
+    /// servers, this check isn't meaningful here — always report compatible.
     var isVersionCompatible: Bool {
-        let publicInfo = StoredValues[.Server.publicInfo(id: self.id)]
-
-        if let version = publicInfo.version {
-            return JellyfinClient.Version(stringLiteral: version).majorMinor >= client.version.majorMinor
-        } else {
-            return false
-        }
+        true
     }
 
     var serverConnections: [ServerConnection] {

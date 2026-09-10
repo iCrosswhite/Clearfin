@@ -44,7 +44,16 @@ struct NativeVideoPlayer: View {
             default:
                 ProgressView()
             }
+
+            // Covers the player while the filtered copy is being built. This
+            // sits outside the state switch because the build happens after
+            // the manager has already reached `.playback` — the player view
+            // exists, it just has nothing to show yet.
+            if let progress = manager.clearFinBuildProgress {
+                ClearFinBuildProgressView(progress: progress)
+            }
         }
+        .animation(.easeInOut(duration: 0.25), value: manager.clearFinBuildProgress)
         .onAppear {
             manager.proxy = proxy
             manager.start()
@@ -66,6 +75,29 @@ struct NativeVideoPlayer: View {
             }
         } message: {
             Text(L10n.unableToLoadThisItem)
+        }
+        .confirmationDialog(
+            manager.clearFinFilterPrompt?.title ?? "",
+            isPresented: Binding(
+                get: { manager.clearFinFilterPrompt != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        manager.clearFinFilterPrompt = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Watch Filtered") {
+                manager.clearFinFilterPrompt?.onChoice(true)
+                manager.clearFinFilterPrompt = nil
+            }
+            Button("Watch Original", role: .destructive) {
+                manager.clearFinFilterPrompt?.onChoice(false)
+                manager.clearFinFilterPrompt = nil
+            }
+        } message: {
+            Text("Clearfin has an edited version of this title. Which would you like to watch?")
         }
         .onFinalDisappear {
             manager.stop()

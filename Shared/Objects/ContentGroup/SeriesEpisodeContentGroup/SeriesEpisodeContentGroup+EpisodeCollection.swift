@@ -175,27 +175,54 @@ extension SeriesEpisodeContentGroup {
             #endif
         }
 
-        var body: some View {
-            ContentGroupSection {
-                CollectionHStack(
-                    uniqueElements: elements,
-                    layout: Self.layout
-                ) { element in
+        /// DECISION (2026-08): tvOS shows episodes as a vertical list rather
+        /// than a horizontal carousel, matching the Abyss theme.
+        ///
+        /// `CollectionHStack` is horizontal-only, so the list can't reuse it.
+        /// A `LazyVStack` is used instead — it grows with the content and
+        /// scrolls with the page (the content group already sits inside the
+        /// detail page's ScrollView), and stays lazy so a 50-episode season
+        /// doesn't build every row up front.
+        @ViewBuilder
+        private var episodeCollection: some View {
+            #if os(tvOS)
+            // Rows need real separation: the artwork scales on focus, and
+            // without the glass panel behind the text there's no longer any
+            // edge distinguishing one episode from the next.
+            LazyVStack(alignment: .leading, spacing: 44) {
+                ForEach(elements) { element in
                     content(element)
                         .focused($focusedElement, equals: element.id)
                 }
-                .clipsToBounds(false)
-                .insets(horizontal: EdgeInsets.edgePadding)
-                .itemSpacing(Self.itemSpacing)
-                .scrollBehavior(.continuousLeadingEdge)
-                .focusSection()
-                .focused($focusedSection, equals: .episodes)
-                .backport
-                .defaultFocus(
-                    $focusedElement,
-                    preferredElementID,
-                    priority: .userInitiated
-                )
+            }
+            .edgePadding(.horizontal)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #else
+            CollectionHStack(
+                uniqueElements: elements,
+                layout: Self.layout
+            ) { element in
+                content(element)
+                    .focused($focusedElement, equals: element.id)
+            }
+            .clipsToBounds(false)
+            .insets(horizontal: EdgeInsets.edgePadding)
+            .itemSpacing(Self.itemSpacing)
+            .scrollBehavior(.continuousLeadingEdge)
+            #endif
+        }
+
+        var body: some View {
+            ContentGroupSection {
+                episodeCollection
+                    .focusSection()
+                    .focused($focusedSection, equals: .episodes)
+                    .backport
+                    .defaultFocus(
+                        $focusedElement,
+                        preferredElementID,
+                        priority: .userInitiated
+                    )
             } header: {
                 header
                     .focusSection()
@@ -210,6 +237,14 @@ extension SeriesEpisodeContentGroup {
             )
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L10n.seasons)
+            // The leading indent past the poster column is applied centrally
+            // in ContentGroupVStack now — every group below the header gets
+            // it, not just this one, otherwise Genres/Studios/Cast render on
+            // top of the overflowing poster. Only the trailing inset is
+            // specific to this section.
+            #if os(tvOS)
+                .padding(.trailing, ClearfinTheme.detailContentTrailingInset)
+            #endif
         }
     }
 

@@ -288,6 +288,10 @@ internal enum L10n {
   internal static let chapterSlider = L10n.tr("Localizable", "chapterSlider", fallback: "Chapter slider")
   /// Cinematic background
   internal static let cinematicBackground = L10n.tr("Localizable", "cinematicBackground", fallback: "Cinematic background")
+  /// Please wait while your filtered movie loads
+  internal static let clearFinLoadingFilteredMovie = L10n.tr("Localizable", "clearFinLoadingFilteredMovie", fallback: "Please wait while your filtered movie loads")
+  /// Preparing
+  internal static let clearFinPreparing = L10n.tr("Localizable", "clearFinPreparing", fallback: "Preparing")
   /// Client
   internal static let client = L10n.tr("Localizable", "client", fallback: "Client")
   /// Clip
@@ -420,10 +424,10 @@ internal enum L10n {
   internal static let customConnectionsDescription = L10n.tr("Localizable", "customConnectionsDescription", fallback: "Manually set the maximum number of connections a user can have to the server.")
   /// Allows advanced customization of device profiles for native playback. Incorrect settings may affect playback.
   internal static let customDescription = L10n.tr("Localizable", "customDescription", fallback: "Allows advanced customization of device profiles for native playback. Incorrect settings may affect playback.")
-  /// The custom device profiles will be added to the default Swiftfin device profiles.
-  internal static let customDeviceProfileAdd = L10n.tr("Localizable", "customDeviceProfileAdd", fallback: "The custom device profiles will be added to the default Swiftfin device profiles.")
-  /// The custom device profiles will replace the default Swiftfin device profiles.
-  internal static let customDeviceProfileReplace = L10n.tr("Localizable", "customDeviceProfileReplace", fallback: "The custom device profiles will replace the default Swiftfin device profiles.")
+  /// The custom device profiles will be added to the default Clearfin device profiles.
+  internal static let customDeviceProfileAdd = L10n.tr("Localizable", "customDeviceProfileAdd", fallback: "The custom device profiles will be added to the default Clearfin device profiles.")
+  /// The custom device profiles will replace the default Clearfin device profiles.
+  internal static let customDeviceProfileReplace = L10n.tr("Localizable", "customDeviceProfileReplace", fallback: "The custom device profiles will replace the default Clearfin device profiles.")
   /// Manually set the number of failed login attempts allowed before locking the user.
   internal static let customFailedLoginDescription = L10n.tr("Localizable", "customFailedLoginDescription", fallback: "Manually set the number of failed login attempts allowed before locking the user.")
   /// Custom failed logins
@@ -582,10 +586,22 @@ internal enum L10n {
   internal static let doubleTouch = L10n.tr("Localizable", "doubleTouch", fallback: "Double touch")
   /// Download
   internal static let download = L10n.tr("Localizable", "download", fallback: "Download")
+  /// Filtered version
+  internal static let downloadedFilteredVersion = L10n.tr("Localizable", "downloadedFilteredVersion", fallback: "Filtered version")
+  /// Original version
+  internal static let downloadedOriginalVersion = L10n.tr("Localizable", "downloadedOriginalVersion", fallback: "Original version")
   /// Downloaded items are only playable through the swiftfin video player.
   internal static let downloadedPlayerWarning = L10n.tr("Localizable", "downloadedPlayerWarning", fallback: "Downloaded items are only playable through the swiftfin video player.")
+  /// Clearfin has an edited version of this title. Which one should be saved to this device? This can't be changed later without downloading again.
+  internal static let downloadFilterChoiceMessage = L10n.tr("Localizable", "downloadFilterChoiceMessage", fallback: "Clearfin has an edited version of this title. Which one should be saved to this device? This can't be changed later without downloading again.")
+  /// Download Filtered
+  internal static let downloadFiltered = L10n.tr("Localizable", "downloadFiltered", fallback: "Download Filtered")
+  /// Download Original
+  internal static let downloadOriginal = L10n.tr("Localizable", "downloadOriginal", fallback: "Download Original")
   /// Downloads
   internal static let downloads = L10n.tr("Localizable", "downloads", fallback: "Downloads")
+  /// This download can't be played. Try deleting it and downloading again.
+  internal static let downloadUnplayable = L10n.tr("Localizable", "downloadUnplayable", fallback: "This download can't be played. Try deleting it and downloading again.")
   /// Dropped frames
   internal static let droppedFrames = L10n.tr("Localizable", "droppedFrames", fallback: "Dropped frames")
   /// This saves the URL as another connection for the existing server and makes it active.
@@ -1144,6 +1160,12 @@ internal enum L10n {
   internal static let overview = L10n.tr("Localizable", "overview", fallback: "Overview")
   /// Parental controls
   internal static let parentalControls = L10n.tr("Localizable", "parentalControls", fallback: "Parental controls")
+  /// Enter adult PIN
+  internal static let parentalLockEnterPin = L10n.tr("Localizable", "parentalLockEnterPin", fallback: "Enter adult PIN")
+  /// These settings protect the Kids profile. Enter an adult PIN to change them.
+  internal static let parentalLockFooter = L10n.tr("Localizable", "parentalLockFooter", fallback: "These settings protect the Kids profile. Enter an adult PIN to change them.")
+  /// Incorrect PIN
+  internal static let parentalLockIncorrectPin = L10n.tr("Localizable", "parentalLockIncorrectPin", fallback: "Incorrect PIN")
   /// Parental rating
   internal static let parentalRating = L10n.tr("Localizable", "parentalRating", fallback: "Parental rating")
   /// Parental ratings
@@ -1154,8 +1176,8 @@ internal enum L10n {
   internal static let password = L10n.tr("Localizable", "password", fallback: "Password")
   /// User password has been changed.
   internal static let passwordChangedMessage = L10n.tr("Localizable", "passwordChangedMessage", fallback: "User password has been changed.")
-  /// Changes the Jellyfin server user password. This does not change any Swiftfin settings.
-  internal static let passwordChangeWarning = L10n.tr("Localizable", "passwordChangeWarning", fallback: "Changes the Jellyfin server user password. This does not change any Swiftfin settings.")
+  /// Changes the Jellyfin server user password. This does not change any Clearfin settings.
+  internal static let passwordChangeWarning = L10n.tr("Localizable", "passwordChangeWarning", fallback: "Changes the Jellyfin server user password. This does not change any Clearfin settings.")
   /// New passwords do not match.
   internal static let passwordsDoNotMatch = L10n.tr("Localizable", "passwordsDoNotMatch", fallback: "New passwords do not match.")
   /// Pause
@@ -1174,8 +1196,8 @@ internal enum L10n {
   }
   /// Permissions
   internal static let permissions = L10n.tr("Localizable", "permissions", fallback: "Permissions")
-  /// Manage additional Swiftfin settings in the Settings app.
-  internal static let permissionsSettingsAppFooter = L10n.tr("Localizable", "permissionsSettingsAppFooter", fallback: "Manage additional Swiftfin settings in the Settings app.")
+  /// Manage additional Clearfin settings in the Settings app.
+  internal static let permissionsSettingsAppFooter = L10n.tr("Localizable", "permissionsSettingsAppFooter", fallback: "Manage additional Clearfin settings in the Settings app.")
   /// Person
   internal static let person = L10n.tr("Localizable", "person", fallback: "Person")
   /// Photo
@@ -1266,6 +1288,8 @@ internal enum L10n {
   internal static let profileImage = L10n.tr("Localizable", "profileImage", fallback: "Profile image")
   /// A profile or headshot image, typically used for people such as actors, directors, or artists.
   internal static let profileImageDescription = L10n.tr("Localizable", "profileImageDescription", fallback: "A profile or headshot image, typically used for people such as actors, directors, or artists.")
+  /// No PIN
+  internal static let profileNotProtected = L10n.tr("Localizable", "profileNotProtected", fallback: "No PIN")
   /// Profile not saved
   internal static let profileNotSaved = L10n.tr("Localizable", "profileNotSaved", fallback: "Profile not saved")
   /// Profiles
@@ -1378,8 +1402,8 @@ internal enum L10n {
   internal static let resetFilterFooter = L10n.tr("Localizable", "resetFilterFooter", fallback: "Reset the filter values to none.")
   /// Reset settings
   internal static let resetSettings = L10n.tr("Localizable", "resetSettings", fallback: "Reset settings")
-  /// Reset Swiftfin user settings.
-  internal static let resetSettingsDescription = L10n.tr("Localizable", "resetSettingsDescription", fallback: "Reset Swiftfin user settings.")
+  /// Reset Clearfin user settings.
+  internal static let resetSettingsDescription = L10n.tr("Localizable", "resetSettingsDescription", fallback: "Reset Clearfin user settings.")
   /// Are you sure you want to reset all user settings?
   internal static let resetSettingsMessage = L10n.tr("Localizable", "resetSettingsMessage", fallback: "Are you sure you want to reset all user settings?")
   /// Resolution
@@ -1486,9 +1510,9 @@ internal enum L10n {
   internal static let serverLogs = L10n.tr("Localizable", "serverLogs", fallback: "Server logs")
   /// Servers
   internal static let servers = L10n.tr("Localizable", "servers", fallback: "Servers")
-  /// Swiftfin requires Jellyfin version %@ or higher.
+  /// Clearfin requires Jellyfin version %@ or higher.
   internal static func serverVersionWarning(_ p1: Any) -> String {
-    return L10n.tr("Localizable", "serverVersionWarning", String(describing: p1), fallback: "Swiftfin requires Jellyfin version %@ or higher.")
+    return L10n.tr("Localizable", "serverVersionWarning", String(describing: p1), fallback: "Clearfin requires Jellyfin version %@ or higher.")
   }
   /// Session
   internal static let session = L10n.tr("Localizable", "session", fallback: "Session")
@@ -1518,18 +1542,22 @@ internal enum L10n {
   internal static let shutdownWarning = L10n.tr("Localizable", "shutdownWarning", fallback: "Are you sure you want to shutdown the server?")
   /// Sign in
   internal static let signIn = L10n.tr("Localizable", "signIn", fallback: "Sign in")
+  /// Without a PIN, anyone using this device can open this profile.
+  internal static let signInNoPinWarning = L10n.tr("Localizable", "signInNoPinWarning", fallback: "Without a PIN, anyone using this device can open this profile.")
   /// Sign in to %s
   internal static func signInToServer(_ p1: UnsafePointer<CChar>) -> String {
     return L10n.tr("Localizable", "signInToServer", p1, fallback: "Sign in to %s")
   }
   /// Sign out on background
   internal static let signoutBackground = L10n.tr("Localizable", "signoutBackground", fallback: "Sign out on background")
-  /// Signs out the last user when Swiftfin has been in the background without media playback after some time.
-  internal static let signoutBackgroundFooter = L10n.tr("Localizable", "signoutBackgroundFooter", fallback: "Signs out the last user when Swiftfin has been in the background without media playback after some time.")
+  /// Signs out the last user after Clearfin has been in the background, without media playback, for this long. Immediately requires signing back in every time the app is reopened.
+  internal static let signoutBackgroundFooter = L10n.tr("Localizable", "signoutBackgroundFooter", fallback: "Signs out the last user after Clearfin has been in the background, without media playback, for this long. Immediately requires signing back in every time the app is reopened.")
   /// Sign out on close
   internal static let signoutClose = L10n.tr("Localizable", "signoutClose", fallback: "Sign out on close")
-  /// Signs out the last user when Swiftfin has been force closed.
-  internal static let signoutCloseFooter = L10n.tr("Localizable", "signoutCloseFooter", fallback: "Signs out the last user when Swiftfin has been force closed.")
+  /// Signs out the last user when Clearfin has been force closed.
+  internal static let signoutCloseFooter = L10n.tr("Localizable", "signoutCloseFooter", fallback: "Signs out the last user when Clearfin has been force closed.")
+  /// Immediately
+  internal static let signOutImmediately = L10n.tr("Localizable", "signOutImmediately", fallback: "Immediately")
   /// Simple
   internal static let simple = L10n.tr("Localizable", "simple", fallback: "Simple")
   /// Size

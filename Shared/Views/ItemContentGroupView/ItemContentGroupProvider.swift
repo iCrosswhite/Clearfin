@@ -221,12 +221,25 @@ final class ItemContentGroupProvider: ViewModel, ContentGroupProvider {
             posterSize: .small
         )
 
-        PosterGroup(
-            id: "similar-items",
-            library: SimilarItemsLibrary(itemID: itemID),
-            posterDisplayType: .landscape,
-            posterSize: .small
-        )
+        // DECISION (2026-08): the "Recommended" row is hidden.
+        //
+        // It surfaces Jellyfin's /Items/{id}/Similar results verbatim. That
+        // endpoint scores every item in the library on shared metadata
+        // (genres, tags, studios, people, year) and returns the top N — but
+        // applies no relevance floor. On a large catalogue the top results
+        // are genuinely similar; on a family-sized library it exhausts the
+        // real matches and pads the rest with near-arbitrary titles. In
+        // practice that meant a children's cartoon recommended after a Bond
+        // film.
+        //
+        // Nothing here can fix that — the ranking happens server-side and
+        // arrives already ordered. Filtering the results client-side (say,
+        // requiring a shared genre) would suppress the worst of it, but a
+        // recommendation row that's wrong often enough to notice costs more
+        // trust than it earns. Removed rather than patched.
+        //
+        // `SimilarItemsLibrary` is intentionally left in place so this is a
+        // one-line change to restore.
 
         AboutItemGroup(
             displayTitle: L10n.about,

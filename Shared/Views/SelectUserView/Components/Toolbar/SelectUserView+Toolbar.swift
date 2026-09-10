@@ -124,7 +124,8 @@ extension SelectUserView {
 
         @ViewBuilder
         private var regularContentView: some View {
-            Menu {
+            // Behind the adult PIN — see ParentalLockedMenu.
+            ParentalLockedMenu {
                 AdvancedMenuContent(
                     hasUsers: allUsers.isNotEmpty,
                     isEditing: $isEditing

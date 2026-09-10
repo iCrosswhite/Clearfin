@@ -45,6 +45,7 @@ struct MainTabView: View {
             )
             TabItem.search
             TabItem.media
+            TabItem.profileSwitcher
             TabItem.settings
         }
         #endif

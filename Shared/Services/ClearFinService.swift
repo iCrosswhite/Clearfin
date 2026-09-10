@@ -1,0 +1,285 @@
+//
+// Swiftfin is subject to the terms of the Mozilla Public
+// License, v2.0. If a copy of the MPL was not distributed with this
+// file, you can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) 2026 Jellyfin & Jellyfin Contributors
+//
+
+import Foundation
+
+/// Single source of truth for talking to the ClearFin companion server
+/// (the Flask app running on the Raspberry Pi alongside Jellyfin).
+///
+/// DECISION (2026-08): this type exists because the base URL and the
+/// segment/prepare request+decode logic had been copy-pasted into both
+/// `MediaSegmentObserver` and `MediaPlayerProxy+AVPlayer`. Adding offline
+/// downloads would have made a third copy of a hardcoded LAN IP, so the
+/// logic was consolidated here instead. New ClearFin server calls belong
+/// in this file — do not re-inline the URL at call sites.
+enum ClearFinService {
+
+    // TODO: this should be user-configurable in Settings rather than a
+    //       hardcoded LAN address. Fine while ClearFin is a single-family
+    //       deployment; blocking issue if it's ever distributed.
+    static let baseURLString = "http://10.0.4.44:8099"
+
+    /// Preparing a filtered copy is a stream-copy remux (no video
+    /// re-encode), so it's fast relative to its size — but a long movie on
+    /// Pi-class hardware still needs real headroom.
+    private static let prepareTimeout: TimeInterval = 120
+
+    /// Segment lookups gate user-facing UI (the filtered/original prompt),
+    /// so they must fail fast rather than hang the interface.
+    private static let segmentsTimeout: TimeInterval = 10
+
+    // MARK: - Models
+
+    /// A single flagged region of an item.
+    ///
+    /// ClearFin convention, set by the web admin interface:
+    ///   - `Commercial` → **mute** (audio silenced, video keeps playing)
+    ///   - anything else → **skip** (jump past it)
+    struct Segment: Decodable, Sendable {
+
+        let startTicks: Int64
+        let endTicks: Int64
+        let type: String
+
+        enum CodingKeys: String, CodingKey {
+            case startTicks = "StartTicks"
+            case endTicks = "EndTicks"
+            case type = "Type"
+        }
+
+        var startSeconds: Double {
+            Double(startTicks) / 10_000_000
+        }
+
+        var endSeconds: Double {
+            Double(endTicks) / 10_000_000
+        }
+
+        var startDuration: Duration {
+            .seconds(startSeconds)
+        }
+
+        var endDuration: Duration {
+            .seconds(endSeconds)
+        }
+
+        var isMute: Bool {
+            type == "Commercial"
+        }
+    }
+
+    private struct SegmentResponse: Decodable, Sendable {
+
+        let items: [Segment]
+
+        enum CodingKeys: String, CodingKey {
+            case items = "Items"
+        }
+    }
+
+    private struct PrepareResponse: Decodable, Sendable {
+        let filtered: Bool
+        let url: String?
+        let error: String?
+    }
+
+    /// Outcome of asking the server for a filtered copy.
+    enum PrepareResult {
+
+        /// A filtered copy exists and can be played/downloaded from this URL.
+        case filtered(URL)
+
+        /// This item has nothing flagged, so there is no filtered copy to
+        /// make — the original is already "clean" and should be used as-is.
+        case noSegmentsToFilter
+    }
+
+    /// Why a filtered copy could not be produced.
+    ///
+    /// Each case carries a plain-English `reason` phrase intended to be
+    /// shown directly to a non-technical user, e.g.
+    /// "Filtered copy can't download: <reason>".
+    enum PrepareError: LocalizedError, Equatable {
+
+        case serverUnreachable
+        case timedOut
+        case sourceFileMissing
+        case buildFailed(String)
+        case badResponse
+
+        var reason: String {
+            switch self {
+            case .serverUnreachable:
+                "the Clearfin server can't be reached. Make sure you're connected to your home network."
+            case .timedOut:
+                "the Clearfin server took too long to prepare it. It may still be working — try again in a few minutes."
+            case .sourceFileMissing:
+                "the Clearfin server couldn't find this movie's file."
+            case let .buildFailed(detail):
+                "the Clearfin server couldn't build the filtered copy (\(detail))."
+            case .badResponse:
+                "the Clearfin server sent back something unexpected."
+            }
+        }
+
+        var errorDescription: String? {
+            "Filtered copy can't download: \(reason)"
+        }
+    }
+
+    // MARK: - Requests
+
+    /// Fetches the flagged segments for an item.
+    ///
+    /// Returns an empty array both when the item genuinely has no segments
+    /// and when the server can't be reached — callers that need to
+    /// distinguish "nothing flagged" from "couldn't ask" must use
+    /// `prepareFilteredCopy` instead, which throws.
+    static func segments(itemID: String?) async -> [Segment] {
+        guard let itemID, itemID.isNotEmpty,
+              let url = URL(string: "\(baseURLString)/api/segments/\(itemID)")
+        else { return [] }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = segmentsTimeout
+
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let decoded = try? JSONDecoder().decode(SegmentResponse.self, from: data)
+        else { return [] }
+
+        return decoded.items.sorted { $0.startTicks < $1.startTicks }
+    }
+
+    /// How far along a filtered build is, for showing a progress bar while
+    /// `prepareFilteredCopy` blocks.
+    struct BuildProgress: Equatable, Sendable {
+        let percent: Int
+        let label: String
+    }
+
+    private struct ProgressResponse: Decodable, Sendable {
+        let building: Bool
+        let percent: Int?
+        let label: String?
+    }
+
+    /// Polls the current build progress for an item.
+    ///
+    /// Purely informational — returns nil when nothing is building or the
+    /// server can't be reached. Never used to decide whether playback can
+    /// proceed; that stays with `prepareFilteredCopy`.
+    static func buildProgress(itemID: String) async -> BuildProgress? {
+        guard let url = URL(string: "\(baseURLString)/api/prepare/\(itemID)/progress") else {
+            return nil
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = segmentsTimeout
+
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let decoded = try? JSONDecoder().decode(ProgressResponse.self, from: data),
+              decoded.building
+        else { return nil }
+
+        return BuildProgress(
+            percent: decoded.percent ?? 0,
+            label: decoded.label ?? ""
+        )
+    }
+
+    /// Whether this item has anything flagged, throwing rather than
+    /// guessing when the server can't be asked.
+    ///
+    /// `segments` returns an empty array for both "nothing flagged" and
+    /// "couldn't reach the server", which is fine for playback (it just
+    /// means no enforcement) but dangerous for downloads: it would look
+    /// identical to a clean item and silently produce an unfiltered
+    /// download. Callers that must not make that mistake use this instead.
+    static func hasSegments(itemID: String) async throws -> Bool {
+        guard let url = URL(string: "\(baseURLString)/api/segments/\(itemID)") else {
+            throw PrepareError.badResponse
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = segmentsTimeout
+
+        let data: Data
+
+        do {
+            (data, _) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw PrepareError.timedOut
+        } catch {
+            throw PrepareError.serverUnreachable
+        }
+
+        guard let decoded = try? JSONDecoder().decode(SegmentResponse.self, from: data) else {
+            throw PrepareError.badResponse
+        }
+
+        return decoded.items.isNotEmpty
+    }
+
+    /// Asks the server to build (or return from cache) a filtered copy of
+    /// this item with flagged regions already cut/muted.
+    ///
+    /// Unlike `segments`, this throws on failure rather than returning a
+    /// silent empty result. Offline downloads depend on being able to tell
+    /// the user *why* a clean copy couldn't be produced — silently handing
+    /// back an unfiltered movie is exactly the failure mode this feature
+    /// exists to prevent.
+    static func prepareFilteredCopy(itemID: String) async throws -> PrepareResult {
+        guard let url = URL(string: "\(baseURLString)/api/prepare/\(itemID)") else {
+            throw PrepareError.badResponse
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = prepareTimeout
+
+        let data: Data
+
+        do {
+            (data, _) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError {
+            switch error.code {
+            case .timedOut:
+                throw PrepareError.timedOut
+            default:
+                throw PrepareError.serverUnreachable
+            }
+        } catch {
+            throw PrepareError.serverUnreachable
+        }
+
+        guard let decoded = try? JSONDecoder().decode(PrepareResponse.self, from: data) else {
+            throw PrepareError.badResponse
+        }
+
+        if let serverError = decoded.error {
+            if serverError.localizedCaseInsensitiveContains("source not found") {
+                throw PrepareError.sourceFileMissing
+            }
+
+            throw PrepareError.buildFailed(serverError)
+        }
+
+        guard decoded.filtered else {
+            // No error and not filtered means the server found nothing
+            // flagged for this item.
+            return .noSegmentsToFilter
+        }
+
+        guard let path = decoded.url,
+              let filteredURL = URL(string: "\(baseURLString)\(path)")
+        else {
+            throw PrepareError.badResponse
+        }
+
+        return .filtered(filteredURL)
+    }
+}

@@ -58,6 +58,17 @@ class MediaPlayerItem: ViewModel, MediaPlayerObserver {
     let thumbnailProvider: ThumbnailProvider?
     let url: URL
 
+    /// Whether `url` points at a downloaded file on this device rather
+    /// than a stream from the server.
+    ///
+    /// DECISION (2026-08): offline playback must not touch the network at
+    /// all. The ClearFin server is only reachable at home, so anything
+    /// that would normally be asked at playback time (segment lookup,
+    /// filtered-copy preparation, progress reporting) is either already
+    /// baked into the downloaded file or simply unavailable. Callers use
+    /// this to short-circuit those paths — see `AVMediaPlayerProxy`.
+    let isOffline: Bool
+
     let audioStreams: [MediaStream]
     let subtitleStreams: [MediaStream]
     let videoStreams: [MediaStream]
@@ -76,7 +87,8 @@ class MediaPlayerItem: ViewModel, MediaPlayerObserver {
         initialAudioStreamIndex: Int? = nil,
         initialSubtitleStreamIndex: Int? = nil,
         previewImageProvider: (any PreviewImageProvider)? = nil,
-        thumbnailProvider: ThumbnailProvider? = nil
+        thumbnailProvider: ThumbnailProvider? = nil,
+        isOffline: Bool = false
     ) {
         self.baseItem = baseItem
         self.mediaSource = mediaSource
@@ -86,6 +98,7 @@ class MediaPlayerItem: ViewModel, MediaPlayerObserver {
         self.previewImageProvider = previewImageProvider
         self.thumbnailProvider = thumbnailProvider
         self.url = url
+        self.isOffline = isOffline
 
         let mediaStreams = mediaSource.mediaStreams
         let isTranscoding = mediaSource.transcodingURL != nil
@@ -119,7 +132,15 @@ class MediaPlayerItem: ViewModel, MediaPlayerObserver {
             ?? mediaSource.defaultSubtitleStreamIndex
             ?? -1
 
-        observers.append(MediaProgressObserver(item: self))
+        // Both observers depend on network services that are unreachable
+        // during offline playback: progress reporting talks to Jellyfin,
+        // and segment enforcement talks to the ClearFin server. A
+        // downloaded file already has any filtering baked in at download
+        // time, so there is nothing left for them to do here.
+        if !isOffline {
+            observers.append(MediaProgressObserver(item: self))
+            observers.append(MediaSegmentObserver(item: self))
+        }
     }
 
     /// Decides whether a track change can be performed by the player in place, or whether the server must produce a new stream.

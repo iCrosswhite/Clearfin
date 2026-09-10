@@ -1,0 +1,854 @@
+import hashlib
+import os
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import requests
+from flask import Flask, Response, jsonify, render_template, request, send_file
+
+app = Flask(__name__)
+
+JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://10.0.4.44:8096").rstrip("/")
+JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "")
+
+DB_PATH = Path("/data/segments.db")
+# Filtered files (and the ffmpeg temp working files while building them) live
+# on the same external SSD as the source media, not the Docker volume (which
+# sits on the Pi's SD card). This is both much faster to write to and means
+# the filtered copy persists permanently alongside the original — it'll
+# still be there years from now, same as any other file on that drive.
+FILTERED_DIR = Path("/filtered")
+
+# Jellyfin reports library paths as it sees them inside its own container
+# (e.g. /data/Movies/...). We mount the same host media folder read-only at
+# /media, so translate the prefix to find the real file.
+JELLYFIN_PATH_PREFIX = "/data"
+LOCAL_MEDIA_PREFIX = "/media"
+
+# Safety padding (seconds) applied when cutting, so a keyframe-snapped trim
+# never leaves a sliver of skipped content visible.
+CUT_PAD_SECONDS = 1.0
+
+# Safety padding (seconds) applied to each end of a mute window.
+#
+# Two reasons this is needed:
+#  1. ffmpeg evaluates `volume=enable=...` per audio frame (~23ms), so the
+#     frame straddling the start boundary plays through unmuted — measured
+#     at -12dB against -91dB for the rest of the window. That leak is the
+#     leading consonant of the word, i.e. the part that makes it
+#     recognisable, so trimming it matters more than the duration suggests.
+#  2. Marking by hand is only accurate to a couple of tenths.
+#
+# The asymmetry is deliberate: erring early costs a moment of silence
+# nobody notices, while erring late defeats the entire feature.
+MUTE_PAD_SECONDS = 0.25
+
+# One ffmpeg build per output file at a time. Without this, concurrent
+# /api/prepare requests for the same item (e.g. a retry, or multiple
+# clients) each spawn their own ffmpeg pipeline and fight over the Pi's
+# CPU/disk, which can turn a several-second remux into tens of minutes.
+_build_locks_guard = threading.Lock()
+_build_locks: dict[str, threading.Lock] = {}
+
+
+def _lock_for(key):
+    with _build_locks_guard:
+        lock = _build_locks.setdefault(key, threading.Lock())
+    return lock
+
+
+# ── Database ──────────────────────────────────────────────────────────────────
+
+def get_db():
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    FILTERED_DIR.mkdir(parents=True, exist_ok=True)
+    with get_db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS segments (
+                id         TEXT PRIMARY KEY,
+                item_id    TEXT NOT NULL,
+                type       TEXT NOT NULL,
+                start_ticks INTEGER NOT NULL,
+                end_ticks   INTEGER NOT NULL
+            )
+        """)
+        conn.commit()
+
+
+with app.app_context():
+    init_db()
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def jf_headers():
+    return {
+        "X-Emby-Token": JELLYFIN_API_KEY,
+        "Content-Type": "application/json",
+    }
+
+
+# ── ClearFin filtering ───────────────────────────────────────────────────────
+
+def get_item_segments(item_id):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT type, start_ticks, end_ticks FROM segments "
+            "WHERE item_id = ? ORDER BY start_ticks",
+            (item_id,),
+        ).fetchall()
+    return [
+        {"type": r["type"], "start": r["start_ticks"] / 10_000_000, "end": r["end_ticks"] / 10_000_000}
+        for r in rows
+    ]
+
+
+def jellyfin_item_info(item_id):
+    r = requests.get(
+        f"{JELLYFIN_URL}/Items",
+        headers=jf_headers(),
+        params={"ids": item_id, "Fields": "Path", "Recursive": "true"},
+        timeout=10,
+    )
+    r.raise_for_status()
+    results = r.json().get("Items", [])
+    if not results:
+        raise RuntimeError(f"Jellyfin returned no item for id {item_id}")
+    data = results[0]
+    jf_path = data.get("Path")
+    duration = data.get("RunTimeTicks", 0) / 10_000_000
+
+    print(f"[ClearFin] item {item_id}: Jellyfin reports Path={jf_path!r}", flush=True)
+
+    if not jf_path:
+        raise RuntimeError(f"Jellyfin returned no Path for item {item_id} (is Fields=Path supported?)")
+
+    if jf_path.startswith(JELLYFIN_PATH_PREFIX):
+        local_path = LOCAL_MEDIA_PREFIX + jf_path[len(JELLYFIN_PATH_PREFIX):]
+    else:
+        # Path didn't start with the expected /data prefix — log so we can see
+        # what Jellyfin is actually reporting and fix JELLYFIN_PATH_PREFIX.
+        print(
+            f"[ClearFin] WARNING: path {jf_path!r} does not start with "
+            f"expected prefix {JELLYFIN_PATH_PREFIX!r} — using as-is, this will "
+            f"likely fail to resolve inside the container.",
+            flush=True,
+        )
+        local_path = jf_path
+
+    print(f"[ClearFin] item {item_id}: resolved local_path={local_path!r} exists={os.path.exists(local_path)}", flush=True)
+
+    return local_path, duration
+
+
+def segments_cache_key(segments):
+    raw = "|".join(f"{s['type']}:{s['start']}:{s['end']}" for s in segments)
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def run_ffmpeg(args, label=""):
+    """
+    Runs ffmpeg non-interactively. Without -nostdin and a disconnected stdin,
+    ffmpeg can block forever waiting for keyboard input when run from a
+    script/container with no real TTY attached — this is what caused prepare
+    requests to hang indefinitely. A timeout is also set as a hard backstop.
+    """
+    started = time.monotonic()
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", *args],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=600,
+    )
+    elapsed = time.monotonic() - started
+    print(f"[ClearFin] ffmpeg stage '{label}' took {elapsed:.1f}s", flush=True)
+
+
+# ── Browser preview (remux) ──────────────────────────────────────────────────
+#
+# The library is H.264 + AAC inside MKV. Browsers handle those codecs fine but
+# refuse the MKV container, so the review player got a black frame. The fix is
+# a container swap only — `-c copy`, no re-encode, no quality loss, and fast
+# enough to be practical on a Pi (it's bounded by disk I/O, not CPU).
+#
+# Previews live beside the filtered copies on the external SSD so they survive
+# restarts and don't fill the SD card.
+
+PREVIEW_DIR = FILTERED_DIR / "previews"
+
+# Codecs a browser can play once they're in an MP4 container.
+BROWSER_VIDEO_CODECS = {"h264"}
+BROWSER_AUDIO_CODECS = {"aac", "mp3"}
+BROWSER_CONTAINERS = {".mp4", ".m4v"}
+
+# item_id -> "building" | "ready" | "error: <reason>"
+_preview_state: dict[str, str] = {}
+_preview_state_guard = threading.Lock()
+
+
+def _set_preview_state(item_id, state):
+    with _preview_state_guard:
+        _preview_state[item_id] = state
+
+
+def get_preview_state(item_id):
+    with _preview_state_guard:
+        return _preview_state.get(item_id)
+
+
+def preview_path(item_id):
+    return PREVIEW_DIR / f"{item_id}-preview.mp4"
+
+
+def probe_codecs(path):
+    """Returns (video_codec, audio_codec), either possibly None."""
+    def probe(stream):
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", stream,
+                "-show_entries", "stream=codec_name",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            capture_output=True, text=True, timeout=60,
+        )
+        return (result.stdout or "").strip().split("\n")[0] or None
+
+    return probe("v:0"), probe("a:0")
+
+
+def is_browser_playable(path):
+    """True when the file can be served to a browser as-is, no remux needed."""
+    if Path(path).suffix.lower() not in BROWSER_CONTAINERS:
+        return False
+
+    video, audio = probe_codecs(path)
+    return video in BROWSER_VIDEO_CODECS and audio in BROWSER_AUDIO_CODECS
+
+
+def build_preview_file(item_id, local_path):
+    """
+    Remuxes the source into a browser-playable MP4. Stream copy only.
+
+    Only the first video and audio track are carried over: MKV subtitle
+    tracks are often PGS/SSA, which MP4 cannot hold, and including them
+    makes ffmpeg fail outright. Subtitles aren't needed to mark timecodes.
+
+    `+faststart` moves the index to the front of the file so the browser can
+    start playing and seek immediately instead of downloading the whole thing
+    first — without it, scrubbing is unusable, which defeats the purpose.
+    """
+    out_path = preview_path(item_id)
+
+    lock = _lock_for(str(out_path))
+    with lock:
+        if out_path.exists():
+            _set_preview_state(item_id, "ready")
+            return out_path
+
+        PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+
+        started = time.monotonic()
+        print(f"[ClearFin] building browser preview for {item_id}", flush=True)
+
+        # Write to a temp name first so an interrupted build can never leave a
+        # truncated file that later looks like a valid cached preview.
+        tmp_path = out_path.with_suffix(".partial.mp4")
+
+        try:
+            run_ffmpeg(
+                [
+                    "-i", str(local_path),
+                    "-map", "0:v:0", "-map", "0:a:0",
+                    "-c", "copy",
+                    "-sn", "-dn",
+                    "-movflags", "+faststart",
+                    str(tmp_path),
+                ],
+                label=f"preview remux {item_id}",
+            )
+            tmp_path.replace(out_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+        elapsed = time.monotonic() - started
+        print(f"[ClearFin] preview for {item_id} built in {elapsed:.1f}s", flush=True)
+
+        _set_preview_state(item_id, "ready")
+        return out_path
+
+
+# ── Filtered build progress ──────────────────────────────────────────────────
+#
+# Building a filtered copy takes long enough that a client sitting on the
+# blocking /api/prepare call looks frozen. Each ffmpeg stage reports in here so
+# the Apple TV can show a real progress bar instead of a silent stall.
+#
+# Progress is stage-based rather than derived from ffmpeg's own output: the
+# pipeline is a known number of discrete steps (one trim per kept range, a
+# concat, and optionally an audio mute pass), which is both simpler and more
+# honest than trying to interpolate within a stream copy that finishes in
+# bursts.
+
+_build_progress: dict[str, dict] = {}
+_build_progress_guard = threading.Lock()
+
+
+def _set_build_progress(item_id, percent, label):
+    with _build_progress_guard:
+        _build_progress[item_id] = {
+            "percent": max(0, min(100, int(percent))),
+            "label": label,
+        }
+
+
+def _clear_build_progress(item_id):
+    with _build_progress_guard:
+        _build_progress.pop(item_id, None)
+
+
+def get_build_progress(item_id):
+    with _build_progress_guard:
+        return _build_progress.get(item_id)
+
+
+def build_filtered_file(item_id, local_path, duration, segments):
+    key = segments_cache_key(segments)
+    out_path = FILTERED_DIR / f"{item_id}-{key}.mp4"
+
+    # Serialize builds of this exact output so concurrent/retry requests for
+    # the same item don't spawn duplicate ffmpeg pipelines that fight each
+    # other for the Pi's CPU and disk.
+    lock = _lock_for(str(out_path))
+    with lock:
+        if out_path.exists():
+            _clear_build_progress(item_id)
+            return out_path
+
+        try:
+            return _build_filtered_file_locked(item_id, local_path, duration, segments, out_path)
+        finally:
+            _clear_build_progress(item_id)
+
+
+def _build_filtered_file_locked(item_id, local_path, duration, segments, out_path):
+    skips = [s for s in segments if s["type"] != "Commercial"]
+    mutes = [s for s in segments if s["type"] == "Commercial"]
+
+    # Merge/clamp skip ranges with safety padding, keep them sorted & non-overlapping.
+    ranges = []
+    for s in sorted(skips, key=lambda s: s["start"]):
+        start = max(0.0, s["start"] - CUT_PAD_SECONDS)
+        end = min(duration, s["end"] + CUT_PAD_SECONDS)
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+        else:
+            ranges.append((start, end))
+
+    build_started = time.monotonic()
+    print(f"[ClearFin] starting build for {item_id} -> {out_path.name}", flush=True)
+
+    with tempfile.TemporaryDirectory(dir=str(FILTERED_DIR)) as tmp:
+        tmp = Path(tmp)
+        part_paths = []
+
+        keep_ranges = []
+        cursor = 0.0
+        for start, end in ranges:
+            if start > cursor:
+                keep_ranges.append((cursor, start))
+            cursor = end
+        if cursor < duration:
+            keep_ranges.append((cursor, duration))
+
+        # Stage accounting for the progress bar: one step per trim, one for
+        # the concat, plus one for the audio pass when there are mutes.
+        total_stages = len(keep_ranges) + 1 + (1 if mutes else 0)
+        completed_stages = 0
+
+        def report(label):
+            _set_build_progress(
+                item_id,
+                percent=(completed_stages / total_stages) * 100,
+                label=label,
+            )
+
+        report("Preparing")
+
+        # ── Mute FIRST, then cut ──
+        #
+        # DECISION (2026-08): mutes are applied to the untouched source
+        # before any trimming, so their timestamps are plain original times
+        # needing no translation.
+        #
+        # This replaces a to_composition() mapping that converted mute times
+        # into post-cut time using the *requested* cut points. Stream-copy
+        # trims can only cut on keyframes, so the real cuts land somewhere
+        # else — measured at 1.9s off with a 2s keyframe interval. Every
+        # skip shifted every later mute by that error, and since mute
+        # windows are often well under a second, they missed the word
+        # entirely. That produced both the constant offset and the
+        # "sometimes it just doesn't bleep" behaviour.
+        #
+        # Muting before cutting costs a little more time (the audio pass now
+        # covers the whole movie rather than the trimmed version) but is
+        # exact, and exactness is the entire point of this feature.
+        source_path = local_path
+
+        if mutes:
+            report("Muting audio")
+
+            filters = []
+            for m in sorted(mutes, key=lambda m: m["start"]):
+                if m["end"] <= m["start"]:
+                    continue
+
+                a = max(0.0, m["start"] - MUTE_PAD_SECONDS)
+                b = min(duration, m["end"] + MUTE_PAD_SECONDS)
+                filters.append(f"volume=enable='between(t,{a},{b})':volume=0")
+
+            muted_path = tmp / "muted.mp4"
+
+            # Explicit stream mapping because this now reads the original
+            # container: library files are MKV and often carry subtitle
+            # tracks MP4 cannot hold, which would fail the mux outright.
+            run_ffmpeg([
+                "-i", str(local_path),
+                "-map", "0:v:0", "-map", "0:a:0",
+                "-c:v", "copy",
+                "-af", ",".join(filters),
+                "-c:a", "aac",
+                "-sn", "-dn",
+                str(muted_path),
+            ], label="mute audio mix")
+
+            source_path = str(muted_path)
+            completed_stages += 1
+            report("Muted audio")
+
+        for i, (a, b) in enumerate(keep_ranges):
+            if b - a < 0.5:
+                completed_stages += 1
+                continue
+
+            report(f"Trimming part {i + 1} of {len(keep_ranges)}")
+
+            part = tmp / f"part_{i}.mp4"
+            run_ffmpeg([
+                "-ss", str(a), "-to", str(b),
+                # Reads the muted intermediate when there are mutes, otherwise
+                # the original source. Either way the audio is already final.
+                "-i", source_path,
+                "-c", "copy", "-avoid_negative_ts", "make_zero",
+                str(part),
+            ], label=f"trim part_{i} ({a:.1f}-{b:.1f})")
+            part_paths.append(part)
+
+            completed_stages += 1
+            report(f"Trimmed part {i + 1} of {len(keep_ranges)}")
+
+        if not part_paths:
+            raise RuntimeError("no keep ranges produced")
+
+        list_file = tmp / "list.txt"
+        list_file.write_text("".join(f"file '{p}'\n" for p in part_paths))
+
+        report("Joining scenes")
+
+        cut_path = tmp / "cut.mp4"
+        run_ffmpeg(
+            ["-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", str(cut_path)],
+            label="concat",
+        )
+
+        completed_stages += 1
+        report("Joined scenes")
+
+        # Audio was already muted before the cuts, so the joined file is the
+        # finished article — nothing left to do but publish it.
+        #
+        # Atomic hand-off: the cache path only ever gains a fully written
+        # file. os.replace is atomic within a filesystem, and tmp lives
+        # inside FILTERED_DIR precisely so this is a rename, not a copy.
+        # Writing straight to out_path previously meant an interrupted build
+        # (container restart, OOM kill) left a truncated MP4 exactly where a
+        # finished one belongs — and since build_filtered_file trusts any
+        # file that exists there, it was served forever and never rebuilt.
+        os.replace(cut_path, out_path)
+
+    _set_build_progress(item_id, percent=100, label="Finished")
+
+    total = time.monotonic() - build_started
+    print(f"[ClearFin] build for {item_id} finished in {total:.1f}s total", flush=True)
+    return out_path
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/movies")
+def movies():
+    r = requests.get(
+        f"{JELLYFIN_URL}/Items",
+        headers=jf_headers(),
+        params={
+            "IncludeItemTypes": "Movie",
+            "Recursive": "true",
+            "SortBy": "SortName",
+            "SortOrder": "Ascending",
+            "Limit": "1000",
+        },
+        timeout=10,
+    )
+    return jsonify(r.json()), r.status_code
+
+
+# TV browsing.
+#
+# Everything downstream of the library grid — segments, preview building,
+# streaming, filtered builds — is keyed on a Jellyfin item ID and never asks
+# what kind of item it is, so episodes needed no new machinery. The only
+# reason they couldn't be edited was that /api/movies asks Jellyfin for
+# IncludeItemTypes=Movie and nothing else ever fetched them.
+#
+# Episodes are reached through their series rather than listed flat: a flat
+# list would be 155 rows today and unusable at any real library size, and
+# season/episode numbers only make sense in the context of a show.
+@app.route("/api/series")
+def series():
+    r = requests.get(
+        f"{JELLYFIN_URL}/Items",
+        headers=jf_headers(),
+        params={
+            "IncludeItemTypes": "Series",
+            "Recursive": "true",
+            "SortBy": "SortName",
+            "SortOrder": "Ascending",
+            "Limit": "1000",
+        },
+        timeout=10,
+    )
+    return jsonify(r.json()), r.status_code
+
+
+@app.route("/api/episodes/<series_id>")
+def episodes(series_id):
+    r = requests.get(
+        f"{JELLYFIN_URL}/Items",
+        headers=jf_headers(),
+        params={
+            "ParentId": series_id,
+            "IncludeItemTypes": "Episode",
+            "Recursive": "true",
+            # Sort by season then episode so the client can group by
+            # ParentIndexNumber without sorting again.
+            "SortBy": "ParentIndexNumber,IndexNumber",
+            "SortOrder": "Ascending",
+            "Limit": "2000",
+        },
+        timeout=10,
+    )
+    return jsonify(r.json()), r.status_code
+
+
+@app.route("/api/image/<item_id>")
+def image(item_id):
+    r = requests.get(
+        f"{JELLYFIN_URL}/Items/{item_id}/Images/Primary",
+        headers={"X-Emby-Token": JELLYFIN_API_KEY},
+        params={"maxHeight": 300, "maxWidth": 200, "quality": 90},
+        timeout=10,
+    )
+    content_type = r.headers.get("Content-Type", "image/jpeg")
+    return Response(r.content, content_type=content_type)
+
+
+@app.route("/api/segments/<item_id>", methods=["GET"])
+def get_segments(item_id):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, item_id, type, start_ticks, end_ticks "
+            "FROM segments WHERE item_id = ? ORDER BY start_ticks",
+            (item_id,),
+        ).fetchall()
+    items = [
+        {
+            "Id": row["id"],
+            "ItemId": row["item_id"],
+            "Type": row["type"],
+            "StartTicks": row["start_ticks"],
+            "EndTicks": row["end_ticks"],
+        }
+        for row in rows
+    ]
+    return jsonify({"Items": items})
+
+
+@app.route("/api/segments-summary", methods=["GET"])
+def segments_summary():
+    """Item IDs that have at least one segment.
+
+    The episode list marks which episodes have already been reviewed. Asking
+    /api/segments/<id> once per episode would be 155 requests for Bluey alone,
+    all hitting the Pi at once for a decoration. One DISTINCT does it.
+
+    Deliberately NOT /api/segments/summary: that would sit under the same
+    prefix as /api/segments/<item_id>, and while Werkzeug happens to prefer
+    the static rule, relying on that is a trap for whoever reads it next.
+    """
+    with get_db() as conn:
+        rows = conn.execute("SELECT DISTINCT item_id FROM segments").fetchall()
+    return jsonify({"ItemIds": [row["item_id"] for row in rows]})
+
+
+@app.route("/api/segments", methods=["POST"])
+def create_segment():
+    body = request.json
+    seg_id = str(uuid.uuid4())
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                seg_id,
+                body["ItemId"],
+                body["Type"],
+                body["StartTicks"],
+                body["EndTicks"],
+            ),
+        )
+        conn.commit()
+    return jsonify({"Id": seg_id}), 201
+
+
+@app.route("/api/segments/<segment_id>", methods=["PUT"])
+def update_segment(segment_id):
+    """
+    Edits an existing segment in place.
+
+    Timecodes are usually typed a second or two off and need nudging, which
+    previously meant deleting the row and retyping the whole thing. Note the
+    filtered copy on disk is keyed by a hash of the segment list (see
+    segments_cache_key), so changing a segment here automatically orphans the
+    old filtered file and causes the next /api/prepare to rebuild it.
+    """
+    body = request.json or {}
+
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM segments WHERE id = ?", (segment_id,)
+        ).fetchone()
+
+        if existing is None:
+            return jsonify({"error": "segment not found"}), 404
+
+        conn.execute(
+            "UPDATE segments SET type = ?, start_ticks = ?, end_ticks = ? WHERE id = ?",
+            (
+                body["Type"],
+                body["StartTicks"],
+                body["EndTicks"],
+                segment_id,
+            ),
+        )
+        conn.commit()
+
+    return jsonify({"Id": segment_id}), 200
+
+
+@app.route("/api/segments/<segment_id>", methods=["DELETE"])
+def delete_segment(segment_id):
+    with get_db() as conn:
+        conn.execute("DELETE FROM segments WHERE id = ?", (segment_id,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/preview/<item_id>/status", methods=["GET"])
+def preview_status(item_id):
+    """
+    Reports whether this item can be reviewed in the browser yet.
+
+    States:
+      direct   — source is already browser-playable, stream it as-is
+      ready    — a remuxed preview exists on disk
+      building — a remux is running; poll again
+      none     — nothing built yet, POST to /api/preview/<id> to start
+      error    — the last attempt failed, with a reason
+    """
+    try:
+        local_path, _ = jellyfin_item_info(item_id)
+    except Exception as e:
+        return jsonify({"state": "error", "error": str(e)}), 200
+
+    if not os.path.exists(local_path):
+        return jsonify({"state": "error", "error": "source file not found on the server"}), 200
+
+    if preview_path(item_id).exists():
+        return jsonify({"state": "ready"})
+
+    state = get_preview_state(item_id)
+
+    if state == "building":
+        return jsonify({"state": "building"})
+
+    if state and state.startswith("error:"):
+        return jsonify({"state": "error", "error": state[len("error:"):].strip()})
+
+    try:
+        if is_browser_playable(local_path):
+            return jsonify({"state": "direct"})
+    except Exception as e:
+        return jsonify({"state": "error", "error": f"couldn't inspect the file ({e})"}), 200
+
+    return jsonify({"state": "none"})
+
+
+@app.route("/api/preview/<item_id>", methods=["POST"])
+def start_preview(item_id):
+    """
+    Kicks off a background remux. Returns immediately — a full movie takes
+    a minute or two, far too long to hold an HTTP request (or a browser's
+    patience) open for.
+    """
+    if preview_path(item_id).exists():
+        return jsonify({"state": "ready"})
+
+    if get_preview_state(item_id) == "building":
+        return jsonify({"state": "building"})
+
+    try:
+        local_path, _ = jellyfin_item_info(item_id)
+    except Exception as e:
+        return jsonify({"state": "error", "error": str(e)}), 200
+
+    if not os.path.exists(local_path):
+        return jsonify({"state": "error", "error": "source file not found on the server"}), 200
+
+    _set_preview_state(item_id, "building")
+
+    def worker():
+        try:
+            build_preview_file(item_id, local_path)
+        except subprocess.TimeoutExpired:
+            _set_preview_state(item_id, "error: the remux took too long and was stopped")
+        except subprocess.CalledProcessError as e:
+            detail = (e.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            reason = detail[-1] if detail else "ffmpeg failed"
+            _set_preview_state(item_id, f"error: {reason}")
+        except Exception as e:
+            _set_preview_state(item_id, f"error: {e}")
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    return jsonify({"state": "building"})
+
+
+@app.route("/api/stream/<item_id>", methods=["GET"])
+def stream(item_id):
+    """
+    Serves video for in-browser review while marking timecodes.
+
+    Prefers a remuxed preview when one exists, otherwise falls back to the
+    original if it's already browser-playable. Serving straight off disk
+    (rather than proxying Jellyfin) means `conditional=True` gives real HTTP
+    range support, so seeking is instant instead of pulling the whole movie —
+    which is the entire point when hunting for an exact moment.
+    """
+    preview = preview_path(item_id)
+
+    if preview.exists():
+        return send_file(str(preview), mimetype="video/mp4", conditional=True)
+
+    try:
+        local_path, _ = jellyfin_item_info(item_id)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+    if not os.path.exists(local_path):
+        return jsonify({"error": f"source not found: {local_path}"}), 404
+
+    ext = Path(local_path).suffix.lower()
+    mimetype = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mkv": "video/x-matroska",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo",
+    }.get(ext, "application/octet-stream")
+
+    return send_file(local_path, mimetype=mimetype, conditional=True)
+
+
+@app.route("/api/prepare/<item_id>", methods=["GET"])
+def prepare(item_id):
+    """
+    Ensures a ClearFin-filtered copy of this item exists (segments edited out
+    server-side via ffmpeg stream copy). Blocking — remuxing is fast since no
+    re-encode of video happens. Returns a URL the client can play directly.
+    """
+    segments = get_item_segments(item_id)
+    if not segments:
+        return jsonify({"filtered": False})
+
+    try:
+        local_path, duration = jellyfin_item_info(item_id)
+        if not os.path.exists(local_path):
+            return jsonify({"filtered": False, "error": f"source not found: {local_path}"}), 200
+        out_path = build_filtered_file(item_id, local_path, duration, segments)
+    except Exception as e:
+        return jsonify({"filtered": False, "error": str(e)}), 200
+
+    return jsonify({"filtered": True, "url": f"/api/filtered/{out_path.name}"})
+
+
+@app.route("/api/prepare/<item_id>/progress", methods=["GET"])
+def prepare_progress(item_id):
+    """
+    Reports how far along a filtered build is, so a waiting client can show a
+    real progress bar rather than an indefinite spinner.
+
+    Polled alongside the blocking /api/prepare call, not instead of it — this
+    is purely informational and never drives the playback decision.
+    """
+    progress = get_build_progress(item_id)
+
+    if progress is None:
+        return jsonify({"building": False})
+
+    return jsonify({
+        "building": True,
+        "percent": progress["percent"],
+        "label": progress["label"],
+    })
+
+
+@app.route("/api/filtered/<filename>", methods=["GET"])
+def filtered(filename):
+    path = FILTERED_DIR / filename
+    if not path.exists():
+        return "", 404
+    return send_file(str(path), mimetype="video/mp4", conditional=True)
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8099)

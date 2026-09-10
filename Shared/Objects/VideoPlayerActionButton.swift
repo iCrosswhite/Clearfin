@@ -16,10 +16,12 @@ enum VideoPlayerActionButton: String, CaseIterable, Displayable, Equatable, Iden
     #if os(iOS)
     case gestureLock
     #endif
+    case nextChapter
     case playbackSpeed
     case playbackSettings
     case playNextItem
     case playPreviousItem
+    case previousChapter
     case subtitles
 
     var displayTitle: String {
@@ -34,6 +36,8 @@ enum VideoPlayerActionButton: String, CaseIterable, Displayable, Equatable, Iden
         case .gestureLock:
             L10n.gestureLock
         #endif
+        case .nextChapter:
+            "Next Chapter"
         case .playbackSpeed:
             L10n.playbackSpeed
         case .playbackSettings:
@@ -42,6 +46,8 @@ enum VideoPlayerActionButton: String, CaseIterable, Displayable, Equatable, Iden
             L10n.playNextItem
         case .playPreviousItem:
             L10n.playPreviousItem
+        case .previousChapter:
+            "Previous Chapter"
         case .subtitles:
             L10n.subtitles
         }
@@ -57,10 +63,12 @@ enum VideoPlayerActionButton: String, CaseIterable, Displayable, Equatable, Iden
         case .aspectFill: "arrow.up.left.and.arrow.down.right"
         case .audio: "speaker.wave.2"
         case .autoPlay: "play.fill"
+        case .nextChapter: "forward.end.alt.fill"
         case .playbackSpeed: "speedometer"
         case .playbackSettings: "tv"
         case .playNextItem: "forward.end.fill"
         case .playPreviousItem: "backward.end.fill"
+        case .previousChapter: "backward.end.alt.fill"
         case .subtitles: "captions.bubble.fill"
         }
     }
@@ -88,10 +96,12 @@ enum VideoPlayerActionButton: String, CaseIterable, Displayable, Equatable, Iden
         case .audio: "speaker.wave.2.fill"
         case .autoPlay: usesLiquidGlassSymbols ? "play.fill" : "play.circle.fill"
         case .gestureLock: usesLiquidGlassSymbols ? "lock.fill" : "lock.circle.fill"
+        case .nextChapter: "forward.end.alt.fill"
         case .playbackSpeed: "speedometer"
         case .playbackSettings: usesLiquidGlassSymbols ? "tv" : "tv.circle.fill"
         case .playNextItem: usesLiquidGlassSymbols ? "forward.end.fill" : "forward.end.circle.fill"
         case .playPreviousItem: usesLiquidGlassSymbols ? "backward.end.fill" : "backward.end.circle.fill"
+        case .previousChapter: "backward.end.alt.fill"
         case .subtitles: "captions.bubble.fill"
         }
     }
@@ -117,6 +127,8 @@ enum VideoPlayerActionButton: String, CaseIterable, Displayable, Equatable, Iden
     static let defaultBarActionButtons: [VideoPlayerActionButton] = [
         .aspectFill,
         .autoPlay,
+        .previousChapter,
+        .nextChapter,
         .playPreviousItem,
         .playNextItem,
     ]

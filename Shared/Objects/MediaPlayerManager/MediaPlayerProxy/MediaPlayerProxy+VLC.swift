@@ -74,6 +74,12 @@ class VLCMediaPlayerProxy: VideoMediaPlayerProxy,
         vlcUIProxy.setSeconds(seconds)
     }
 
+    func setMuted(_ muted: Bool) {
+        // VLCUI 0.8.1 does not expose volume or mute control via VLCVideoPlayer.Proxy.
+        // Mute-type segments are not enforced when using the VLC player.
+        // Use the native player (AVPlayer) if mute enforcement is required.
+    }
+
     func setAudioStream(_ stream: MediaStream) {
         vlcUIProxy.setAudioTrack(.absolute(stream.index ?? -1))
     }

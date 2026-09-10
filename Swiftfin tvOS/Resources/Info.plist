@@ -28,7 +28,13 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CFBundledisplayTitle</key>
-	<string>Jellyfin</string>
+	<string>Clearfin</string>
+	<!-- Declares that this app uses only exempt encryption (standard
+	     HTTPS). Without this key, App Store Connect asks the export
+	     compliance question manually on every single upload. The iOS
+	     target already sets it; tvOS was missing it. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>youtube</string>

@@ -259,6 +259,32 @@ extension BaseItemDto {
         return response.value.items?.first
     }
 
+    /// Fetches chapters on their own.
+    ///
+    /// CORRECTION (2026-09): an earlier note here claimed `getFullItem`
+    /// returns no chapters because it doesn't pass `Fields=Chapters`. That
+    /// was wrong — verified against the server, `/Users/{userID}/Items/{id}`
+    /// returns the full `Chapters` array with no `Fields` parameter at all.
+    /// The list endpoint (`/Items`) is the one that needs it asked for
+    /// explicitly.
+    ///
+    /// This is kept as a safety net for callers that only hold an item
+    /// assembled from a list response, and it is guarded at its call site so
+    /// it costs nothing on the normal path. It was never the reason chapters
+    /// were missing from playback — see `avNavigationMarkersGroup` for that.
+    func getChapters(userSession: UserSession) async throws -> [ChapterInfo]? {
+        guard let id else { return nil }
+
+        var parameters = Paths.GetItemsParameters()
+        parameters.ids = [id]
+        parameters.fields = [.chapters]
+
+        let request = Paths.getItems(parameters: parameters)
+        let response = try await userSession.client.send(request)
+
+        return response.value.items?.first?.chapters
+    }
+
     var runtime: Duration? {
         guard let ticks = runTimeTicks, ticks > 0 else { return nil }
         return Duration.ticks(ticks)

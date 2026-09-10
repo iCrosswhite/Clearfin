@@ -1,18 +1,7 @@
 {
   "images" : [
-    {
-      "filename" : "216.png",
-      "idiom" : "tv",
-      "scale" : "1x"
-    },
-    {
-      "filename" : "Webp.net-resizeimage-2.png",
-      "idiom" : "tv",
-      "scale" : "2x"
-    }
+    { "filename" : "ClearfinFront.png", "idiom" : "tv", "scale" : "1x" },
+    { "filename" : "ClearfinFront@2x.png", "idiom" : "tv", "scale" : "2x" }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
-  }
+  "info" : { "author" : "xcode", "version" : 1 }
 }

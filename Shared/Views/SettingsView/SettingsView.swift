@@ -36,7 +36,7 @@ struct SettingsView: View {
     // MARK: - Body
 
     var body: some View {
-        Form(image: .jellyfinBlobBlue) {
+        Form(image: .clearfinLogo) {
             serverSection
             videoPlayerSection
             customizeSection
@@ -83,6 +83,12 @@ struct SettingsView: View {
                     }
                 }
                 #endif
+
+                #if os(tvOS)
+                ChevronButton("Switch Profile") {
+                    router.route(to: .switchProfile(server: userSession.server))
+                }
+                #endif
             }
         }
 
@@ -102,10 +108,7 @@ struct SettingsView: View {
             #if os(iOS)
                 .listRowSeparator(.hidden)
             #endif
-                .fontWeight(.semibold)
-                .backport
-                .buttonStyle(.glassProminent.shadow(false))
-                .tint(accentColor)
+                .clearfinButtonStyle(.prominent)
             #if os(iOS)
                 .controlSize(.large)
             #endif

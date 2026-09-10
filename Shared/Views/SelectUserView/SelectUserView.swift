@@ -279,7 +279,7 @@ struct SelectUserView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Image(.jellyfinBlobBlue)
+                Image(.clearfinLogo)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: UIDevice.isTV ? 100 : 30)
@@ -324,14 +324,14 @@ struct SelectUserView: View {
                         }
                         .controlSize(.small)
                     } else {
-                        Menu(
-                            L10n.advanced,
-                            systemImage: "gearshape.fill"
-                        ) {
+                        // Behind the adult PIN — see ParentalLockedMenu.
+                        ParentalLockedMenu {
                             AdvancedMenuContent(
                                 hasUsers: userItems.isNotEmpty,
                                 isEditing: $isEditing
                             )
+                        } label: {
+                            Label(L10n.advanced, systemImage: "gearshape.fill")
                         }
                         .backport
                         .buttonStyle(.glass)

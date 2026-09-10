@@ -15,71 +15,44 @@ extension ItemView {
 
     struct ContentGroupScrollView: View {
 
-        @EnvironmentObject
-        private var focusCoordinator: FocusCoordinator
-
         @ObservedObject
         var provider: ItemContentGroupProvider
 
         let groups: [any ContentGroup]
         let isEnhanced: Bool
 
-        private var isHeaderFocused: Bool {
-            focusCoordinator.lastFocusedIDs.contains(Component.header)
-        }
-
-        private var backgroundImageItem: BaseItemDto {
-            if provider.item.type == .person || provider.item.type == .musicArtist,
-               let randomItem = provider.randomBackdropItem
-            {
-                randomItem
-            } else {
-                provider.item
-            }
-        }
-
-        @ViewBuilder
-        private var background: some View {
-            AlternateLayoutView {
-                Color.clear
-            } content: {
-                ImageView(backgroundImageItem.landscapeImageSources(
-                    environment: .init(maxWidth: 1920)
-                ))
-                .failure {
-                    Color.black
-                }
-                .aspectRatio(contentMode: .fill)
-            }
-            .accessibilityHidden(true)
-            .overlay {
-                Rectangle()
-                    .fill(Material.regular)
-                    .mask(gradient: .linear) {
-                        if isHeaderFocused {
-                            (location: 0.3, opacity: 0)
-                        } else {
-                            (location: 0, opacity: 1)
-                        }
-
-                        (location: 1, opacity: 1)
-                    }
-            }
-            .animation(.linear(duration: 0.2), value: isHeaderFocused)
+        /// Indents everything below the header past the poster column.
+        ///
+        /// Only the enhanced layout has a poster to clear; the simple header
+        /// doesn't, so it stays flush.
+        private var contentLeadingInset: CGFloat {
+            #if os(tvOS)
+            isEnhanced ? ClearfinTheme.detailContentInset : 0
+            #else
+            0
+            #endif
         }
 
         var body: some View {
             ZStack {
                 #if os(tvOS)
+                // The backdrop image now lives inside the header content
+                // group itself as a contained banner (matching Jellyfin
+                // web's layout — backdrop strip up top, solid background
+                // below it), not as a permanent full-screen layer behind
+                // everything. This is just the base fill so nothing but
+                // the banner ever shows raw image content.
                 if isEnhanced {
-                    background
-                        .ignoresSafeArea()
+                    Color.black.ignoresSafeArea()
                 }
                 #endif
 
                 ScrollView {
-                    ContentGroupVStack(groups: groups)
-                        .edgePadding(.bottom)
+                    ContentGroupVStack(
+                        groups: groups,
+                        contentLeadingInset: contentLeadingInset
+                    )
+                    .edgePadding(.bottom)
                 }
                 .trackingFrame(for: .scrollView)
                 .ignoresSafeArea(edges: isEnhanced ? .all : .horizontal)

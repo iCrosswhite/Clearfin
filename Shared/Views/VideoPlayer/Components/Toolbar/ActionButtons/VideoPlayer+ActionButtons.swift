@@ -45,12 +45,19 @@ extension VideoPlayer.PlaybackControls.Toolbar {
                 filteredButtons.removeAll { $0 == .playPreviousItem }
             }
 
+            if manager.item.fullChapterInfo?.isNotEmpty != true {
+                filteredButtons.removeAll { $0 == .previousChapter }
+                filteredButtons.removeAll { $0 == .nextChapter }
+            }
+
             if manager.item.isLiveStream {
                 filteredButtons.removeAll { $0 == .audio }
                 filteredButtons.removeAll { $0 == .autoPlay }
                 filteredButtons.removeAll { $0 == .playbackSpeed }
                 filteredButtons.removeAll { $0 == .playbackSettings }
                 filteredButtons.removeAll { $0 == .subtitles }
+                filteredButtons.removeAll { $0 == .previousChapter }
+                filteredButtons.removeAll { $0 == .nextChapter }
             }
 
             return filteredButtons
@@ -110,6 +117,8 @@ extension VideoPlayer.PlaybackControls.Toolbar {
             case .gestureLock:
                 GestureLock()
             #endif
+            case .nextChapter:
+                NextChapter()
             case .playbackSpeed:
                 PlaybackRateMenu()
             case .playbackSettings:
@@ -118,6 +127,8 @@ extension VideoPlayer.PlaybackControls.Toolbar {
                 PlayNextItem()
             case .playPreviousItem:
                 PlayPreviousItem()
+            case .previousChapter:
+                PreviousChapter()
             case .subtitles:
                 Subtitles()
             }

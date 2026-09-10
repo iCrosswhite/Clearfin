@@ -115,6 +115,19 @@ final class MediaPlayerManager: ViewModel {
                         "itemTitle": .stringConvertible(playbackItem.baseItem.displayTitle),
                         "url": .stringConvertible(playbackItem.url.absoluteString),
                         "isTranscoding": .stringConvertible(playbackItem.mediaSource.transcodingURL != nil),
+                        // Chapter diagnostics, kept after the "no chapters on tvOS"
+                        // investigation closed. `rawChapters` is what the server sent;
+                        // `fullChapterInfo` is what Swiftfin's own player gates on.
+                        //
+                        // Note that neither number says anything about the native
+                        // player, which is Clearfin's default and draws its own
+                        // controls — its chapters come from `navigationMarkerGroups`,
+                        // set in `AVMediaPlayerProxy.startPlayback`. A healthy
+                        // `rawChapters` count here alongside no chapters on screen
+                        // means the native path is at fault, not the data.
+                        "rawChapters": .stringConvertible(playbackItem.baseItem.chapters?.count ?? -1),
+                        "fullChapterInfo": .stringConvertible(playbackItem.baseItem.fullChapterInfo?.count ?? -1),
+                        "supplements": .stringConvertible(supplements.map(\.displayTitle).joined(separator: ",")),
                     ]
                 )
 
@@ -136,6 +149,40 @@ final class MediaPlayerManager: ViewModel {
 
     @Published
     var queue: AnyMediaPlayerQueue? = nil
+
+    // MARK: - ClearFin
+
+    /// Shown to non-Kids profiles when the item being played has Clearfin
+    /// segments available, letting them choose filtered vs original before
+    /// playback begins. The Kids profile never sees this — it's always
+    /// forced to the filtered version automatically.
+    struct ClearFinFilterPrompt {
+        let title: String
+        let onChoice: (Bool) -> Void
+    }
+
+    @Published
+    var clearFinFilterPrompt: ClearFinFilterPrompt? = nil
+
+    /// Set while the ClearFin server is building a filtered copy, so the
+    /// player can show a progress bar instead of appearing frozen.
+    ///
+    /// DECISION (2026-08): preparing a filtered movie blocks playback for
+    /// up to two minutes. Previously that happened with no UI at all, which
+    /// is indistinguishable from a hang. This drives an explicit waiting
+    /// state; nil means nothing is building.
+    @Published
+    var clearFinBuildProgress: ClearFinService.BuildProgress? = nil
+
+    /// Presents the filtered-vs-original choice and suspends until the user
+    /// picks. Returns `true` for filtered, `false` for original.
+    func requestClearFinFilterChoice(title: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            clearFinFilterPrompt = ClearFinFilterPrompt(title: title) { wantsFiltered in
+                continuation.resume(returning: wantsFiltered)
+            }
+        }
+    }
 
     @Published
     var supplements: [any MediaPlayerSupplement] = []

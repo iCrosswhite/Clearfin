@@ -166,13 +166,21 @@ extension VideoPlayer.PlaybackControls {
         @ViewBuilder
         private var previewImage: some View {
             if isScrubbing, let previewImageProvider = manager.playbackItem?.previewImageProvider {
-                PreviewImageView(previewImageProvider: previewImageProvider)
-                    .aspectRatio(videoSizeAspectRatio, contentMode: .fit)
-                    .frame(height: previewImageHeight)
-                    .posterBorder()
-                    .cornerRadius(ratio: 1 / 30, of: \.width)
-                    .offset(x: previewXOffset, y: -(previewImageHeight + 10))
-                    .shadow(color: Color.black.opacity(0.5), radius: 10, x: 0, y: 4)
+                VStack(spacing: 6) {
+                    PreviewImageView(previewImageProvider: previewImageProvider)
+                        .aspectRatio(videoSizeAspectRatio, contentMode: .fit)
+                        .frame(height: previewImageHeight)
+                        .posterBorder()
+                        .cornerRadius(ratio: 1 / 30, of: \.width)
+                        .shadow(color: Color.black.opacity(0.5), radius: 10, x: 0, y: 4)
+
+                    Text(scrubbedSecondsBox.value, format: .runtime)
+                        .font(.caption)
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+                .offset(x: previewXOffset, y: -(previewImageHeight + 30))
             }
         }
 

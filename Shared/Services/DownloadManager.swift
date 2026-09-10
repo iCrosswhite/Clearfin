@@ -35,12 +35,12 @@ class DownloadManager: ObservableObject {
         }
     }
 
-    func download(task: DownloadTask) {
+    func download(task: DownloadTask, filterChoice: DownloadTask.FilterChoice = .original) {
         guard !downloads.contains(where: { $0.item == task.item }) else { return }
 
         downloads.append(task)
 
-        task.download()
+        task.download(filterChoice: filterChoice)
     }
 
     func task(for item: BaseItemDto) -> DownloadTask? {

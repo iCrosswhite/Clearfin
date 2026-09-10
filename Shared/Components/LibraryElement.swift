@@ -113,8 +113,17 @@ extension LibraryElement {
                     lineSpacing: EdgeInsets.edgePadding
                 )
             case .portrait, .square:
+                // DECISION (2026-09): 5 columns on tvOS, was 7.
+                //
+                // Seven portrait posters across a 1080p-or-wider screen left
+                // each one small enough that cover art stopped doing its job —
+                // titles on the artwork were unreadable from the couch and the
+                // truncated labels underneath were carrying too much of the
+                // load. Five gives each poster roughly 40% more width for the
+                // price of two fewer items per row, which is the right trade
+                // on a screen viewed from across a room.
                 return .columns(
-                    7,
+                    5,
                     insets: .init(vertical: 0, horizontal: EdgeInsets.edgePadding),
                     itemSpacing: EdgeInsets.edgePadding,
                     lineSpacing: EdgeInsets.edgePadding

@@ -43,6 +43,15 @@ extension MediaPlayerItem {
 
         var item = try await initialItem.getFullItem(userSession: userSession)
 
+        // Fetch chapters separately — see getChapters(userSession:) for why.
+        // Needed for the chapter scrub-bar markers and prev/next-chapter buttons.
+        if item.chapters?.isEmpty != false,
+           let chapters = try? await initialItem.getChapters(userSession: userSession),
+           chapters.isNotEmpty
+        {
+            item.chapters = chapters
+        }
+
         if let modifyItem {
             modifyItem(&item)
         }

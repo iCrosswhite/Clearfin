@@ -61,10 +61,26 @@ extension SelectUserView {
                             .frame(width: UIDevice.isTV ? 120 : UIDevice.isPad ? 80 : 50)
 
                             VStack(alignment: .leading) {
-                                Text(item.user.username)
-                                    .font(.title3)
-                                    .fontWeight(.semibold)
-                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    Text(item.user.username)
+                                        .font(.title3)
+                                        .fontWeight(.semibold)
+                                        .lineLimit(1)
+
+                                    // Matches the badge on the grid — an
+                                    // unprotected profile has to be obvious
+                                    // in whichever layout is in use, not just
+                                    // the one that happened to get the badge.
+                                    if item.user.accessPolicy == .none {
+                                        Label(
+                                            L10n.profileNotProtected,
+                                            systemImage: "lock.open.fill"
+                                        )
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.orange)
+                                        .labelStyle(.titleAndIcon)
+                                    }
+                                }
 
                                 if serverSelection == .all {
                                     Text(item.server.name)

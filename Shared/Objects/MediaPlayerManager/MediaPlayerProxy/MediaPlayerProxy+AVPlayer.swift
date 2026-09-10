@@ -7,6 +7,10 @@
 //
 
 import AVFoundation
+
+// For `AVPlayerItem.navigationMarkerGroups` (chapters in the native player),
+// which AVKit adds rather than AVFoundation.
+import AVKit
 import Combine
 import Defaults
 import Foundation
@@ -19,6 +23,51 @@ import SwiftUI
 // TODO: report playback information, see VLCUI.PlaybackInformation (dropped frames, etc.)
 // TODO: report buffering state
 // TODO: have set seconds with completion handler
+
+// MARK: - SegmentTimelineMap
+
+/// Maps between source-file time and composition time when ClearFin skip
+/// segments have been edited out of the playing timeline.
+///
+/// All app-facing positions (progress reporting, scrubbing, resume) use
+/// source time; the underlying AVPlayer plays a composition whose timeline
+/// excludes the skipped ranges.
+struct SegmentTimelineMap {
+
+    /// Skipped ranges in source time, sorted, non-overlapping.
+    let skips: [(start: Double, end: Double)]
+
+    /// Convert a source-file position to the equivalent composition position.
+    /// Positions inside a skipped range map to the cut point.
+    func toComposition(_ sourceSeconds: Double) -> Double {
+        var removed = 0.0
+        for skip in skips {
+            if sourceSeconds >= skip.end {
+                removed += skip.end - skip.start
+            } else if sourceSeconds > skip.start {
+                removed += sourceSeconds - skip.start
+            } else {
+                break
+            }
+        }
+        return sourceSeconds - removed
+    }
+
+    /// Convert a composition position back to the equivalent source-file position.
+    func toSource(_ compositionSeconds: Double) -> Double {
+        var result = compositionSeconds
+        for skip in skips {
+            if result >= skip.start {
+                result += skip.end - skip.start
+            } else {
+                break
+            }
+        }
+        return result
+    }
+}
+
+// MARK: - AVMediaPlayerProxy
 
 @MainActor
 class AVMediaPlayerProxy: VideoMediaPlayerProxy {
@@ -39,6 +88,42 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     private var timeObserver: Any!
     private var managerItemObserver: AnyCancellable?
     private var managerStateObserver: AnyCancellable?
+
+    /// Non-nil when the current item plays a composition with skip segments
+    /// edited out. Used to convert between source time and composition time.
+    private var skipMap: SegmentTimelineMap?
+
+    enum ClearFinPlaybackMode {
+        /// No ClearFin segments exist for this item.
+        case none
+        /// Playing the server-filtered file with segments already cut/muted in.
+        /// MediaSegmentObserver must stand down entirely.
+        case filteredNative
+        /// A non-Kids profile explicitly chose to watch the original,
+        /// unfiltered version. MediaSegmentObserver must stand down —
+        /// this was a deliberate choice, not a fallback.
+        case originalByChoice
+        /// Segments exist but server-side filtering was unavailable
+        /// (e.g. Pi unreachable). MediaSegmentObserver enforces live as before.
+        case liveEnforcement
+        /// Playing a downloaded file. Whatever filtering the user chose was
+        /// applied at download time and is baked into the file on disk;
+        /// the ClearFin server is not consulted (and is typically
+        /// unreachable). MediaSegmentObserver must stand down.
+        case offline
+    }
+
+    private(set) var clearFinMode: ClearFinPlaybackMode = .none
+
+    /// Kids Jellyfin account username — always forced to the filtered
+    /// version with no choice, never shown the filtered/original prompt.
+    ///
+    /// Defined in `ParentalGate`, which also decides whose PIN may unlock the
+    /// protected settings. Two independent copies of "who is a child" would
+    /// eventually disagree, and the failure would be silent.
+    private static var kidsUsername: String {
+        ParentalGate.kidsUsername
+    }
 
     weak var manager: MediaPlayerManager? {
         didSet {
@@ -81,7 +166,10 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
             forInterval: CMTime(seconds: 1, preferredTimescale: 1000),
             queue: .main
         ) { newTime in
-            let newSeconds = Duration.seconds(newTime.seconds)
+            // Report positions in source-file time so progress, scrubbing,
+            // and resume all stay consistent with the original file.
+            let sourceSeconds = self.skipMap?.toSource(newTime.seconds) ?? newTime.seconds
+            let newSeconds = Duration.seconds(sourceSeconds)
 
             if !self.isScrubbing.wrappedValue {
                 self.scrubbedSeconds.wrappedValue = newSeconds
@@ -105,19 +193,34 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
 
     func jumpForward(_ seconds: Duration) {
         let currentTime = player.currentTime()
-        let newTime = currentTime + CMTime(seconds: seconds.seconds, preferredTimescale: 1)
+        let newTime = currentTime + CMTime(seconds: seconds.seconds, preferredTimescale: 1000)
         player.seek(to: newTime, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func jumpBackward(_ seconds: Duration) {
         let currentTime = player.currentTime()
-        let newTime = max(.zero, currentTime - CMTime(seconds: seconds.seconds, preferredTimescale: 1))
+        let newTime = max(.zero, currentTime - CMTime(seconds: seconds.seconds, preferredTimescale: 1000))
         player.seek(to: newTime, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func setSeconds(_ seconds: Duration) {
-        let time = CMTime(seconds: seconds.seconds, preferredTimescale: 1)
+        // Incoming positions are in source-file time; convert to composition time.
+        let target = skipMap?.toComposition(seconds.seconds) ?? seconds.seconds
+        let time = CMTime(seconds: target, preferredTimescale: 1000)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func fastSeek(_ seconds: Duration) {
+        let target = skipMap?.toComposition(seconds.seconds) ?? seconds.seconds
+        let time = CMTime(seconds: target, preferredTimescale: 1000)
+        player.seek(to: time, toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity) { [weak self] finished in
+            guard finished, let self else { return }
+            self.player.play()
+        }
+    }
+
+    func setMuted(_ muted: Bool) {
+        player.isMuted = muted
     }
 
     // TODO: complete
@@ -134,6 +237,145 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
             .environmentObject(self)
     }
 }
+
+// MARK: - ClearFin Server-Side Filtering
+
+//
+// ClearFin segments are cut out of the movie *before* playback starts, by
+// the clearfin-web server on the Pi (ffmpeg stream-copy remux — fast, no
+// re-encode). The app just plays the resulting file straight through, so
+// there is no seek or composition boundary to glitch on at play time.
+//
+// SegmentTimelineMap is kept only so progress/resume/scrubbing can be
+// reported in original source-file time even though the filtered file's
+// internal timeline is shorter.
+
+extension AVMediaPlayerProxy {
+
+    /// Asks the ClearFin server to build (or fetch from cache) a filtered
+    /// copy of this item with skip segments already cut out. Blocking —
+    /// the remux is fast (stream copy, no re-encode). Returns nil if there
+    /// are no segments or preparation fails, in which case the original
+    /// stream is used and MediaSegmentObserver falls back to live enforcement.
+    ///
+    /// Streaming intentionally swallows the failure reason here; the
+    /// fallback to live enforcement is a reasonable outcome. Downloads
+    /// can't fall back that way, so they call `ClearFinService` directly
+    /// and surface the error instead.
+    private func prepareFilteredURL(itemID: String) async -> URL? {
+        // Show the waiting state immediately. The server only starts
+        // reporting real progress once ffmpeg is underway, and for a cached
+        // copy it never reports at all — so seed a 0% state rather than
+        // leaving the screen blank for the first poll interval.
+        await MainActor.run {
+            manager?.clearFinBuildProgress = .init(percent: 0, label: L10n.clearFinPreparing)
+        }
+
+        // Poll alongside the blocking prepare call. Cancelled in `defer`
+        // below, so it can't outlive the request it's reporting on.
+        let progressTask = Task { [weak manager] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+
+                guard let progress = await ClearFinService.buildProgress(itemID: itemID) else {
+                    continue
+                }
+
+                await MainActor.run {
+                    manager?.clearFinBuildProgress = progress
+                }
+            }
+        }
+
+        defer {
+            progressTask.cancel()
+            Task { @MainActor [weak manager] in
+                manager?.clearFinBuildProgress = nil
+            }
+        }
+
+        guard let result = try? await ClearFinService.prepareFilteredCopy(itemID: itemID),
+              case let .filtered(url) = result
+        else { return nil }
+
+        return url
+    }
+
+    /// Builds the AVPlayerItem for playback.
+    ///
+    /// If ClearFin segments exist for this item:
+    ///   - Kids profile (username "Children") is always forced to the
+    ///     filtered version — no prompt, no choice.
+    ///   - Any other profile is shown a "Watch Filtered" / "Watch Original"
+    ///     prompt and their choice is respected exactly, with no live
+    ///     enforcement fallback if they pick original.
+    ///
+    /// Falls back to the original stream (with live segment enforcement via
+    /// MediaSegmentObserver) only if server-side filtering itself fails.
+    private func makePlayerItem(for item: MediaPlayerItem) async -> AVPlayerItem {
+        skipMap = nil
+        clearFinMode = .none
+
+        // Offline playback: the filter decision was made and applied at
+        // download time, so the file on disk is already what the user
+        // asked for. Re-running this chain would stall on an unreachable
+        // ClearFin server and, if it somehow succeeded, would filter an
+        // already-filtered file. Nothing to do but play it.
+        if item.isOffline {
+            clearFinMode = .offline
+            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+        }
+
+        guard let itemID = item.baseItem.id else {
+            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+        }
+
+        let segments = await ClearFinService.segments(itemID: itemID)
+        guard !segments.isEmpty else {
+            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+        }
+
+        let username = manager?.userSession?.user.username
+        let isKidsProfile = username == Self.kidsUsername
+
+        if !isKidsProfile {
+            let wantsFiltered = await manager?.requestClearFinFilterChoice(
+                title: item.baseItem.displayTitle
+            ) ?? true
+
+            guard wantsFiltered else {
+                clearFinMode = .originalByChoice
+                manager?.logger.debug("ClearFin: profile '\(username ?? "unknown")' chose original, unfiltered")
+                return AVPlayerItem(asset: AVURLAsset(url: item.url))
+            }
+        }
+
+        guard let filteredURL = await prepareFilteredURL(itemID: itemID) else {
+            manager?.logger.debug("ClearFin: server-side filtering unavailable, falling back to live enforcement")
+            clearFinMode = .liveEnforcement
+            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+        }
+
+        // Build the skip map (for time reporting only) from the skip-type
+        // segments, matching the padding the server applied when cutting.
+        var skips: [(start: Double, end: Double)] = []
+        var lastEnd = 0.0
+        for segment in segments where !segment.isMute {
+            let start = max(segment.startSeconds - 1, lastEnd)
+            let end = max(start, segment.endSeconds + 1)
+            skips.append((start: start, end: end))
+            lastEnd = end
+        }
+
+        skipMap = skips.isEmpty ? nil : SegmentTimelineMap(skips: skips)
+        clearFinMode = .filteredNative
+        manager?.logger.debug("ClearFin: playing server-filtered file with \(skips.count) cut(s) for profile '\(username ?? "unknown")'")
+        return AVPlayerItem(asset: AVURLAsset(url: filteredURL))
+    }
+}
+
+// MARK: - Playback Lifecycle
 
 extension AVMediaPlayerProxy {
 
@@ -159,10 +401,47 @@ extension AVMediaPlayerProxy {
     }
 
     private func playNew(item: MediaPlayerItem) {
+        Task { @MainActor in
+            await self.startPlayback(of: item)
+        }
+    }
+
+    private func startPlayback(of item: MediaPlayerItem) async {
         let baseItem = item.baseItem
 
-        let newAVPlayerItem = AVPlayerItem(url: item.url)
-        newAVPlayerItem.externalMetadata = item.baseItem.avMetadata
+        let newAVPlayerItem = await makePlayerItem(for: item)
+        newAVPlayerItem.externalMetadata = baseItem.avMetadata
+
+        // Chapters for the native player. `makePlayerItem` has just decided
+        // whether this is the original file or a ClearFin-cut copy and set
+        // `skipMap` accordingly, so the mapping below has to be read after it
+        // returns, not before.
+        //
+        // On a filtered copy the removed ranges shift everything after them
+        // earlier, and a chapter that begins inside a cut no longer exists at
+        // all — `toComposition` collapses such a position onto the cut point,
+        // which is detected here and dropped rather than shown as a
+        // zero-length chapter sitting on a seam.
+        //
+        // tvOS only: `navigationMarkerGroups` and `AVNavigationMarkersGroup`
+        // aren't part of AVKit on iOS, where `AVPlayerViewController` has no
+        // chapter list. See `BaseItemDto+NavigationMarkers`.
+        #if os(tvOS)
+        newAVPlayerItem.navigationMarkerGroups = {
+            let group: AVNavigationMarkersGroup? = if let skipMap {
+                baseItem.avNavigationMarkersGroup { sourceSeconds in
+                    let isInsideCut = skipMap.skips.contains { skip in
+                        sourceSeconds > skip.start && sourceSeconds < skip.end
+                    }
+                    return isInsideCut ? nil : skipMap.toComposition(sourceSeconds)
+                }
+            } else {
+                baseItem.avNavigationMarkersGroup()
+            }
+
+            return group.map { [$0] } ?? []
+        }()
+        #endif
 
         player.replaceCurrentItem(with: newAVPlayerItem)
 
@@ -202,17 +481,20 @@ extension AVMediaPlayerProxy {
             case .none, .readyToPlay, .unknown:
                 let startSeconds = max(.zero, (baseItem.startSeconds ?? .zero) - Duration.seconds(Defaults[.VideoPlayer.resumeOffset]))
 
-                self.player.seek(
-                    to: CMTimeMake(
-                        value: startSeconds.components.seconds,
-                        timescale: 1
-                    ),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero,
-                    completionHandler: { _ in
-                        self.play()
-                    }
-                )
+                DispatchQueue.main.async {
+                    // Resume position is in source-file time; convert to
+                    // composition time if skips are edited out.
+                    let target = self.skipMap?.toComposition(startSeconds.seconds) ?? startSeconds.seconds
+
+                    self.player.seek(
+                        to: CMTime(seconds: target, preferredTimescale: 600),
+                        toleranceBefore: .zero,
+                        toleranceAfter: .zero,
+                        completionHandler: { _ in
+                            self.play()
+                        }
+                    )
+                }
             @unknown default: ()
             }
         }

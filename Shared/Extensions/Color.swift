@@ -12,6 +12,14 @@ extension Color {
 
     static let jellyfinPurple = Color(red: 172 / 255, green: 92 / 255, blue: 195 / 255, opacity: 1)
 
+    /// Clearfin's accent: near-white, matching Abyss `--abyss-accent`.
+    ///
+    /// DECISION (2026-08): Clearfin is deliberately monochrome. The theme's
+    /// character comes from contrast and blur rather than hue, so the accent
+    /// is a near-white used for highlights, active states and progress fills,
+    /// with the favourite heart the sole saturated exception.
+    static let clearfinAccent = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)
+
     var uiColor: UIColor {
         UIColor(self)
     }

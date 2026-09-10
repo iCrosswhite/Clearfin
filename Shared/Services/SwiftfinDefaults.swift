@@ -66,7 +66,7 @@ extension Defaults.Keys {
     ///
     /// This is set externally whenever the app or user accent colors change,
     /// depending on the current app state.
-    static var accentColor: Key<Color> = AppKey("accentColor", default: .jellyfinPurple)
+    static var accentColor: Key<Color> = AppKey("accentColor", default: .clearfinAccent)
 
     /// The _real_ appearance key to be used.
     ///
@@ -78,7 +78,21 @@ extension Defaults.Keys {
     /// /// Only use for `set`, use `appearance` for `get`.
     static let appAppearance: Key<AppAppearance> = AppKey("appAppearance", default: .system)
 
-    static let backgroundSignOutInterval: Key<TimeInterval> = AppKey("backgroundSignOutInterval", default: 3600)
+    /// DECISION (2026-09): default 0, was 3600.
+    ///
+    /// tvOS suspends apps rather than terminating them, so pressing the TV
+    /// button and coming back never triggers `signOutOnClose` — this interval
+    /// is the only thing that re-asks for a PIN in normal use. An hour of
+    /// grace meant a child could reopen Clearfin long after an adult had
+    /// finished with it and inherit that session, filtering and all, which is
+    /// precisely what the Kids profile exists to prevent.
+    ///
+    /// 0 means any trip to the background requires signing back in. See
+    /// `BackgroundSignOutInterval` for the values exposed in settings.
+    ///
+    /// Note this only affects fresh installs — an existing install keeps
+    /// whatever it already stored, so set it explicitly in Settings once.
+    static let backgroundSignOutInterval: Key<TimeInterval> = AppKey("backgroundSignOutInterval", default: 0)
     static let backgroundTimeStamp: Key<Date> = AppKey("backgroundTimeStamp", default: Date.now)
     static let lastSignedInUserID: Key<UserSessionState> = AppKey("lastSignedInUserID", default: .signedOut)
     static let lastServerInformationRefreshDate: Key<Date> = AppKey("lastServerInformationRefreshDate", default: .distantPast)
@@ -90,7 +104,11 @@ extension Defaults.Keys {
     static let selectUserUseSplashscreen: Key<Bool> = AppKey("selectUserUseSplashscreen", default: true)
 
     static let signOutOnBackground: Key<Bool> = AppKey("signOutOnBackground", default: true)
-    static let signOutOnClose: Key<Bool> = AppKey("signOutOnClose", default: false)
+    // Clearfin default: family/shared-device use means a fresh launch
+    // should never silently resume whoever last used the app — always
+    // land on the profile picker so a kid opening the app doesn't
+    // inherit an adult's session from the day before.
+    static let signOutOnClose: Key<Bool> = AppKey("signOutOnClose", default: true)
 }
 
 // MARK: User
@@ -100,7 +118,7 @@ extension Defaults.Keys {
     /// The accent color default for user contexts.
     /// Only use for `set`, use `accentColor` for `get`.
     static var userAccentColor: Key<Color> {
-        UserKey("userAccentColor", default: .jellyfinPurple)
+        UserKey("userAccentColor", default: .clearfinAccent)
     }
 
     /// The appearance default for user contexts.
@@ -154,7 +172,7 @@ extension Defaults.Keys {
         enum Indicators {
 
             static var enabled: Key<PosterIndicator> {
-                UserKey("enabledPosterIndicators", default: .all)
+                UserKey("enabledPosterIndicators", default: .clearfinDefault)
             }
 
             static var unplayedStyle: Key<UnplayedIndicatorType> {
@@ -176,7 +194,15 @@ extension Defaults.Keys {
             }
 
             static var letterPickerOrientation: Key<LetterPickerOrientation> {
+                // Clearfin default: on tvOS, show the A-Z jump list on the
+                // right edge of library grids by default (matches the
+                // reference Jellyfin web layout). Left off by default on
+                // iOS/iPadOS, where it wasn't requested.
+                #if os(tvOS)
+                UserKey("letterPickerOrientation", default: .trailing)
+                #else
                 UserKey("letterPickerOrientation", default: .disabled)
+                #endif
             }
 
             static var style: Key<LibraryStyle> {
@@ -286,8 +312,18 @@ extension Defaults.Keys {
             )
         }
 
+        // DECISION (2026-08): default is `.native`, not `.swiftfin` (VLC).
+        // VLCUI 0.8.1 does not expose volume/mute control on
+        // `VLCVideoPlayer.Proxy` — see `setMuted` in
+        // `MediaPlayerProxy+VLC.swift`, which is a documented no-op.
+        // ClearFin's whole purpose is muting flagged segments, and that
+        // cannot be enforced on the VLC player, so native (AVPlayer) has
+        // to be the default. Do not flip this back to `.swiftfin` without
+        // either an upstream VLCUI update that adds mute support, or a
+        // fallback that disables/warns about filtering when VLC is
+        // selected.
         static var videoPlayerType: Key<VideoPlayerType> {
-            UserKey("videoPlayerType", default: .swiftfin)
+            UserKey("videoPlayerType", default: .native)
         }
 
         enum Gesture {

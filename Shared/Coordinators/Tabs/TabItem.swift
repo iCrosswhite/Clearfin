@@ -6,6 +6,7 @@
 // Copyright (c) 2026 Jellyfin & Jellyfin Contributors
 //
 
+import FactoryKit
 import JellyfinAPI
 import SwiftUI
 
@@ -165,4 +166,59 @@ extension TabItem {
             SettingsView()
         }
     }
+
+    #if os(tvOS)
+    /// Selecting this tab immediately opens the profile switcher as a
+    /// full-screen modal rather than showing inline content — that way
+    /// it's reachable straight from the sidebar, but its avatar row still
+    /// gets its own isolated focus scope instead of competing with the
+    /// sidebar's own left-edge reveal (see `ProfileSwitcherView`).
+    static var profileSwitcher: TabItem {
+        TabItem(
+            id: "profile-switcher",
+            title: "Switch Profile",
+            systemImage: "person.crop.circle"
+        ) {
+            ProfileSwitcherTabTrigger()
+        }
+    }
+    #endif
 }
+
+#if os(tvOS)
+private struct ProfileSwitcherTabTrigger: View {
+
+    @Injected(\.currentUserSession)
+    private var currentUserSession: UserSession?
+
+    @Router
+    private var router
+
+    // `tabItemSelected` fires the instant the tab is selected, which can
+    // race ahead of this view actually mounting (it's a fire-and-forget
+    // publisher with no replay, so a late subscriber just misses it —
+    // the tab then sits blank forever). `onAppear` is guaranteed to fire
+    // only once this view genuinely exists, so it's the primary trigger;
+    // `tabItemSelected` is kept as a backup for re-selecting a tab whose
+    // content stayed mounted (where `onAppear` won't refire).
+    @TabItemSelected
+    private var tabItemSelected
+
+    private func present() {
+        guard let coordinator = router.router.navigationCoordinator,
+              coordinator.presentedFullScreen == nil,
+              let server = currentUserSession?.server
+        else { return }
+
+        router.route(to: .switchProfile(server: server))
+    }
+
+    var body: some View {
+        Color.clear
+            .onAppear(perform: present)
+            .onReceive(tabItemSelected) { _ in
+                present()
+            }
+    }
+}
+#endif

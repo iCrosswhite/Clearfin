@@ -45,30 +45,71 @@ struct PillGroup<Element: Displayable>: ContentGroup {
         @Router
         private var router
 
+        /// DECISION (2026-08): tvOS pills use `ClearfinFlatButtonStyle`
+        /// rather than `.buttonStyle(.card)` + `.buttonBorderShape(.capsule)`.
+        ///
+        /// The capsule/card pairing produced the same glossy, rounded look
+        /// that was already removed from the play and action buttons — so
+        /// Genres and Studios were the last places on the detail page still
+        /// showing it. Matching the flat style keeps one focus language
+        /// across the whole page: a solid near-white fill with near-black
+        /// text, no scale and no glow.
+        ///
+        /// tvOS focus state lives outside a `ButtonStyle`, so it has to be
+        /// tracked here and handed to the style. Other platforms keep the
+        /// stock treatment — the flat style is a tvOS design decision and
+        /// iOS has its own idiom.
+        ///
+        /// Focus is keyed on the display title rather than the element's ID:
+        /// `Element` is only constrained to `Displayable`, so an ID isn't
+        /// guaranteed to exist, and titles are unique within a single pill
+        /// group anyway.
+        #if os(tvOS)
+        @FocusState
+        private var focusedElement: String?
+        #endif
+
         let action: (Router.Wrapper, Element) -> Void
         let displayTitle: String
         let elements: [Element]
+
+        @ViewBuilder
+        private func label(for element: Element) -> some View {
+            if let imageable = element as? SystemImageable {
+                Label(element.displayTitle, systemImage: imageable.systemImage)
+            } else {
+                EmptyLabel(element.displayTitle)
+            }
+        }
+
+        @ViewBuilder
+        private func pill(for element: Element) -> some View {
+            Button {
+                action(router, element)
+            } label: {
+                label(for: element)
+            }
+            .font(.callout)
+            .fontWeight(.semibold)
+            .labelStyle(CapsuleLabelStyle())
+            #if os(tvOS)
+                .buttonStyle(
+                    ClearfinFlatButtonStyle(isFocused: focusedElement == element.displayTitle)
+                )
+                .focused($focusedElement, equals: element.displayTitle)
+            #else
+                .foregroundStyle(.primary, .secondary)
+                .buttonBorderShape(.capsule)
+                .buttonStyle(.card)
+            #endif
+        }
 
         var body: some View {
             ContentGroupSection {
                 ScrollView(.horizontal) {
                     HStack(spacing: PosterHStackMetrics.itemSpacing) {
                         ForEach(elements) { element in
-                            Button {
-                                action(router, element)
-                            } label: {
-                                if let imageable = element as? SystemImageable {
-                                    Label(element.displayTitle, systemImage: imageable.systemImage)
-                                } else {
-                                    EmptyLabel(element.displayTitle)
-                                }
-                            }
-                            .foregroundStyle(.primary, .secondary)
-                            .font(.callout)
-                            .fontWeight(.semibold)
-                            .labelStyle(CapsuleLabelStyle())
-                            .buttonBorderShape(.capsule)
-                            .buttonStyle(.card)
+                            pill(for: element)
                         }
                     }
                     .edgePadding(.horizontal)

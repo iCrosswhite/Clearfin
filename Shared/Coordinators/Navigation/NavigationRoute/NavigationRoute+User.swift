@@ -54,4 +54,17 @@ extension NavigationRoute {
             }
         }
     }
+
+    #if os(tvOS)
+    static func switchProfile(server: ServerState) -> NavigationRoute {
+        NavigationRoute(
+            id: "switchProfile",
+            style: .fullscreen
+        ) {
+            WithUserAuthentication {
+                ProfileSwitcherView(server: server)
+            }
+        }
+    }
+    #endif
 }

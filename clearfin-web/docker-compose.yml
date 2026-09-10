@@ -1,0 +1,17 @@
+services:
+  clearfin-web:
+    build: .
+    ports:
+      - "8099:8099"
+    environment:
+      - JELLYFIN_URL=${JELLYFIN_URL:-http://10.0.4.44:8096}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY}
+    volumes:
+      - ./templates:/app/templates
+      - clearfin-data:/data
+      - /mnt/media:/media:ro
+      - /mnt/media/ClearFinFiltered:/filtered
+    restart: unless-stopped
+
+volumes:
+  clearfin-data:

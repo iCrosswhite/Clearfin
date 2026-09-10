@@ -18,4 +18,21 @@ struct PosterIndicator: OptionSet, Storable {
     static var all: Self {
         [.favorited, .played, .progress, .unplayed]
     }
+
+    /// Clearfin's default set.
+    ///
+    /// DECISION (2026-08): watched/unwatched badges are off. A large
+    /// checkmark stamped on every seen poster is visual noise on a family
+    /// library where most things have been watched — it tells you something
+    /// you rarely need while covering part of the artwork.
+    ///
+    /// `progress` stays because a part-watched bar answers a question you
+    /// actually have ("where was I?"), and `favorited` stays because it
+    /// reflects a deliberate choice rather than automatic bookkeeping.
+    ///
+    /// Still user-configurable — this only changes what a fresh install
+    /// starts with.
+    static var clearfinDefault: Self {
+        [.favorited, .progress]
+    }
 }
