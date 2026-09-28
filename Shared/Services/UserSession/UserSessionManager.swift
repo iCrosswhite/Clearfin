@@ -200,8 +200,24 @@ final class UserSessionManager: ObservableObject {
 
         guard currentSession != nil else { return }
         guard Defaults[.signOutOnBackground] else { return }
-        guard !hasActivePlayback else { return }
 
+        // CORRECTION (2026-09): this used to also `guard !hasActivePlayback
+        // else { return }` here, skipping the background-timeout sign-out
+        // whenever a MediaPlayerManager was resident and not `.stopped`.
+        // That was meant to avoid tearing playback out from under someone
+        // who backgrounded mid-video, but tvOS *suspends* rather than
+        // terminates (see BackgroundSignOutInterval's own DECISION comment),
+        // so the player object survives backgrounding untouched — meaning
+        // once any video had been opened, this guard suppressed the sign-out
+        // permanently, independent of the configured interval, even
+        // `.immediately`. A profile left on the video player screen was
+        // therefore never re-locked: reopening Clearfin any time later
+        // dropped you straight back into that account with full navigation,
+        // no PIN. That silently defeated the Kids-profile boundary this
+        // whole mechanism exists to enforce, so the exception is gone —
+        // losing a few seconds of an in-progress video to a forced re-lock
+        // is an acceptable cost next to leaving an adult account open
+        // indefinitely.
         let backgroundedInterval = Date.now.timeIntervalSince(Defaults[.backgroundTimeStamp])
         if backgroundedInterval > Defaults[.backgroundSignOutInterval] {
             await signOut(reason: .backgroundTimeout)
