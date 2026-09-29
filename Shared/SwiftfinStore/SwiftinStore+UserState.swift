@@ -29,8 +29,17 @@ extension UserState {
 
     var accessToken: String {
         get {
+            // CORRECTION (2026-09): this used to `assertionFailure` here,
+            // which is a hard crash in every Debug build — the build both
+            // platforms actually run day to day. UserSessionManager now
+            // catches the missing-token case earlier, in
+            // `resolveStoredSession()`, and routes it to a normal sign-out
+            // instead of letting it reach this getter. This fallback stays
+            // defensive rather than fatal for any other path that reads a
+            // token directly: an empty string fails authentication the same
+            // way Release builds already handled this, which is a
+            // re-login prompt, not a crash.
             guard let accessToken = Container.shared.keychainService().get("\(id)-accessToken") else {
-                assertionFailure("access token missing in keychain")
                 return ""
             }
 

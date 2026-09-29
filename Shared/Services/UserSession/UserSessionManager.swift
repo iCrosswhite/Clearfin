@@ -351,6 +351,23 @@ final class UserSessionManager: ObservableObject {
             throw UserSessionError.invalidStoredSession(userID: userId)
         }
 
+        // DECISION (2026-09): a stored user record with no matching keychain
+        // access token used to reach `UserState.accessToken`'s getter, which
+        // hit `assertionFailure` — a hard crash in every Debug build (which
+        // is what both platforms run day to day) the moment someone tapped
+        // that profile. The two can drift apart independently — the keychain
+        // is scoped to the app's code-signing identity while the CoreStore
+        // user record isn't, so a reinstall, a provisioning change, or a
+        // partial iCloud Keychain sync can leave a user record pointing at a
+        // token that no longer exists. Treating that combination the same
+        // as a missing user or missing server — an invalid stored session —
+        // means it's caught here, before anything tries to use the token,
+        // and resolves to "please sign in again" instead of a crash.
+        guard keychain.get("\(user.id)-accessToken") != nil else {
+            Defaults[.lastSignedInUserID] = .signedOut
+            throw UserSessionError.invalidStoredSession(userID: userId)
+        }
+
         return .init(
             server: server,
             user: user
