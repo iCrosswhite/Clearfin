@@ -188,6 +188,11 @@ struct UserSignInView: View {
             .backport
             .buttonStyle(.glassProminent.shadow(false))
             .tint(.clearfinAccent)
+            // CORRECTION (2026-09): see ConnectToServerView -- `.clearfinAccent`
+            // is a near-white highlight token, not a self-contained button
+            // fill, so this needs an explicit contrasting foreground or the
+            // label vanishes into the glass fill in Dark Mode.
+            .foregroundStyle(Color.clearfinAccent.overlayColor)
             #if os(iOS)
                 .controlSize(.large)
                 .listRowSeparator(.hidden)
@@ -216,6 +221,8 @@ struct UserSignInView: View {
                 .backport
                 .buttonStyle(.glassProminent.shadow(false))
                 .tint(.clearfinAccent)
+                // CORRECTION (2026-09): see ConnectToServerView.
+                .foregroundStyle(Color.clearfinAccent.overlayColor)
                 #if os(iOS)
                     .controlSize(.large)
                 #endif

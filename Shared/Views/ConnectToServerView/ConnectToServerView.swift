@@ -90,6 +90,19 @@ struct ConnectToServerView: View {
                 .backport
                 .buttonStyle(.glassProminent.shadow(false))
                 .tint(accentColor)
+                // CORRECTION (2026-09): `accentColor` defaults to
+                // `.clearfinAccent`, a near-white token meant for highlights
+                // and focus fills, not a solid button tint on its own.
+                // `BackportGlassButtonStyle`'s pre-iOS-26 fallback path
+                // already pairs a prominent tint with `.overlayColor` as the
+                // foreground, but the native iOS 26+ `.glassProminent` path
+                // it defers to does not -- so this label inherited `.primary`
+                // (white in Dark Mode) over a near-white glass fill and
+                // vanished. Pairing the tint with its own `.overlayColor`
+                // here matches the fallback path's behavior and keeps this
+                // legible for any accent color the user picks, not just the
+                // default.
+                .foregroundStyle(accentColor.overlayColor)
             #if os(iOS)
                 .controlSize(.large)
             #endif

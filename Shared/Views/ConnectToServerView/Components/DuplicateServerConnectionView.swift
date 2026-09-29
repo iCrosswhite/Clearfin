@@ -58,6 +58,8 @@ extension ConnectToServerView {
                         .backport
                         .buttonStyle(.glassProminent.shadow(false))
                         .tint(.clearfinAccent)
+                        // CORRECTION (2026-09): see ConnectToServerView.
+                        .foregroundStyle(Color.clearfinAccent.overlayColor)
                     #if os(iOS)
                         .controlSize(.large)
                     #endif
