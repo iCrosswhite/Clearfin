@@ -34,6 +34,14 @@ extension SelectUserView {
                 .backport
                 .buttonStyle(.glassProminent.shadow(false))
                 .tint(accentColor)
+                // CORRECTION (2026-09): see ConnectToServerView -- `accentColor`
+                // defaults to a near-white highlight token, not a self-contained
+                // button fill; native `.glassProminent` doesn't derive a
+                // contrasting label color from it, so without this the text
+                // vanished into the near-white pill. This button has no
+                // disabled state, so unlike ConnectToServerView's, a plain
+                // `.foregroundStyle` here is enough.
+                .foregroundStyle(accentColor.overlayColor)
                 #if os(iOS)
                     .controlSize(.large)
                 #endif

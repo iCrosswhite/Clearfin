@@ -75,6 +75,7 @@ struct ConnectToServerView: View {
                 .frame(maxHeight: 75)
         } else {
             Button {
+                guard !url.isEmpty else { return }
                 isURLFocused = false
                 viewModel.connect(url: url)
             } label: {
@@ -89,25 +90,31 @@ struct ConnectToServerView: View {
                 .fontWeight(.semibold)
                 .backport
                 .buttonStyle(.glassProminent.shadow(false))
-                .tint(accentColor)
                 // CORRECTION (2026-09): `accentColor` defaults to
                 // `.clearfinAccent`, a near-white token meant for highlights
-                // and focus fills, not a solid button tint on its own.
-                // `BackportGlassButtonStyle`'s pre-iOS-26 fallback path
-                // already pairs a prominent tint with `.overlayColor` as the
-                // foreground, but the native iOS 26+ `.glassProminent` path
-                // it defers to does not -- so this label inherited `.primary`
-                // (white in Dark Mode) over a near-white glass fill and
-                // vanished. Pairing the tint with its own `.overlayColor`
-                // here matches the fallback path's behavior and keeps this
-                // legible for any accent color the user picks, not just the
-                // default.
-                .foregroundStyle(accentColor.overlayColor)
+                // and focus fills, not a solid button tint on its own, so it
+                // needs a paired `.foregroundStyle` — see below. That part
+                // alone fixed the enabled look, but the "not ready yet" look
+                // (empty URL) came back white-on-white every time, which is
+                // what's visible the instant this screen appears. Confirmed
+                // by forcing `.foregroundStyle(.red)` here temporarily: it
+                // rendered correctly once text was typed, but was silently
+                // discarded back to a flat white whenever the button was
+                // dimmed via `.opacity()` (what `.disabled()` also does under
+                // the hood) — native `.glassProminent`'s Liquid Glass
+                // rendering appears to swap to a fixed fallback look rather
+                // than blur-render its content below full opacity, and that
+                // fallback ignores tint and foreground both. So "not ready
+                // yet" has to be expressed by *changing the tint itself* to
+                // something visibly muted, never by `.opacity()` or
+                // `.disabled()` on this button.
+                .tint(url.isEmpty ? Color(white: 0.35) : accentColor)
+                .foregroundStyle(url.isEmpty ? .white : accentColor.overlayColor)
             #if os(iOS)
                 .controlSize(.large)
             #endif
                 .frame(maxHeight: 75)
-                .disabled(url.isEmpty)
+                .animation(.easeOut(duration: 0.15), value: url.isEmpty)
         }
     }
 

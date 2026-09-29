@@ -174,6 +174,7 @@ struct UserSignInView: View {
             .frame(maxHeight: 75)
         } else {
             Button {
+                guard !username.isEmpty else { return }
                 viewModel.signIn(
                     username: username,
                     password: password
@@ -187,23 +188,30 @@ struct UserSignInView: View {
             .fontWeight(.semibold)
             .backport
             .buttonStyle(.glassProminent.shadow(false))
-            .tint(.clearfinAccent)
             // CORRECTION (2026-09): see ConnectToServerView -- `.clearfinAccent`
             // is a near-white highlight token, not a self-contained button
             // fill, so this needs an explicit contrasting foreground or the
-            // label vanishes into the glass fill in Dark Mode.
-            .foregroundStyle(Color.clearfinAccent.overlayColor)
+            // label vanishes into the glass fill in Dark Mode. That alone
+            // fixed the enabled look, but plain `.disabled(username.isEmpty)`
+            // brought the same white-on-white bug straight back for the
+            // empty-username state -- native `.glassProminent` discards any
+            // custom tint/foreground once dimmed by `.disabled()`, full stop.
+            // Swapping the tint itself when not ready, instead of disabling,
+            // keeps the label legible in both states.
+            .tint(username.isEmpty ? Color(white: 0.35) : .clearfinAccent)
+            .foregroundStyle(username.isEmpty ? .white : Color.clearfinAccent.overlayColor)
             #if os(iOS)
                 .controlSize(.large)
                 .listRowSeparator(.hidden)
             #endif
                 .frame(maxHeight: 75)
-                .disabled(username.isEmpty)
+                .animation(.easeOut(duration: 0.15), value: username.isEmpty)
         }
 
         if viewModel.isQuickConnectEnabled {
             Section {
                 Button {
+                    guard viewModel.state != .signingIn else { return }
                     router.route(
                         to: .quickConnect(
                             client: viewModel.server.client
@@ -220,16 +228,18 @@ struct UserSignInView: View {
                 .fontWeight(.semibold)
                 .backport
                 .buttonStyle(.glassProminent.shadow(false))
-                .tint(.clearfinAccent)
-                // CORRECTION (2026-09): see ConnectToServerView.
-                .foregroundStyle(Color.clearfinAccent.overlayColor)
+                // CORRECTION (2026-09): see the Sign In button above --
+                // `.disabled()` on native `.glassProminent` discards any
+                // custom tint/foreground, so swap the tint itself instead.
+                .tint(viewModel.state == .signingIn ? Color(white: 0.35) : .clearfinAccent)
+                .foregroundStyle(viewModel.state == .signingIn ? .white : Color.clearfinAccent.overlayColor)
                 #if os(iOS)
                     .controlSize(.large)
                 #endif
                 #if os(iOS)
                 .listRowSeparator(.hidden)
                 #endif
-                .disabled(viewModel.state == .signingIn)
+                .animation(.easeOut(duration: 0.15), value: viewModel.state == .signingIn)
             }
         }
 
