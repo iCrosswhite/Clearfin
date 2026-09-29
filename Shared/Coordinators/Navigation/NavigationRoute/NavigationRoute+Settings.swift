@@ -47,6 +47,14 @@ extension NavigationRoute {
     }
     #endif
 
+    static var clearFinServerSettings: NavigationRoute {
+        NavigationRoute(
+            id: "clearFinServerSettings"
+        ) {
+            ClearFinServerSettingsView()
+        }
+    }
+
     static var createDeviceProfile: NavigationRoute {
         NavigationRoute(
             id: "createDeviceProfile",

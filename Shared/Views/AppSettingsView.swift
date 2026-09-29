@@ -112,6 +112,18 @@ struct AppSettingsView: View {
                 }
             }
 
+            // DECISION (2026-09): lives in AppSettingsView rather than
+            // somewhere behind a signed-in server, because its whole reason
+            // to exist is reaching the Pi from outside the LAN — which is
+            // exactly the situation where you're not signed in yet and need
+            // to change this before you can be. AppSettingsView is already
+            // reachable pre-sign-in from the profile picker's gear icon.
+            Section {
+                ChevronButton(L10n.clearFinServer) {
+                    router.route(to: .clearFinServerSettings)
+                }
+            }
+
             #if os(iOS)
             Section(L10n.customize) {
 

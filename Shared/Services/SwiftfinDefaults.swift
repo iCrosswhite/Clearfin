@@ -109,6 +109,17 @@ extension Defaults.Keys {
     // land on the profile picker so a kid opening the app doesn't
     // inherit an adult's session from the day before.
     static let signOutOnClose: Key<Bool> = AppKey("signOutOnClose", default: true)
+
+    /// Named addresses for the ClearFin companion server (see
+    /// `ClearFinServerAddress`). Device-level, not per-Jellyfin-user — the
+    /// Connect screen needs this before anyone is signed in, so it lives
+    /// alongside the other app-suite settings rather than in `StoredValue`,
+    /// which is scoped to a signed-in user or server.
+    static let clearFinServerAddresses: Key<[ClearFinServerAddress]> = AppKey("clearFinServerAddresses", default: [])
+
+    /// Which of `clearFinServerAddresses` `ClearFinService` currently talks
+    /// to. `nil` until the user has added and selected at least one.
+    static let selectedClearFinServerAddressID: Key<UUID?> = AppKey("selectedClearFinServerAddressID")
 }
 
 // MARK: User

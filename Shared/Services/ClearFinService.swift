@@ -6,6 +6,7 @@
 // Copyright (c) 2026 Jellyfin & Jellyfin Contributors
 //
 
+import Defaults
 import Foundation
 
 /// Single source of truth for talking to the ClearFin companion server
@@ -19,10 +20,54 @@ import Foundation
 /// in this file — do not re-inline the URL at call sites.
 enum ClearFinService {
 
-    // TODO: this should be user-configurable in Settings rather than a
-    //       hardcoded LAN address. Fine while ClearFin is a single-family
-    //       deployment; blocking issue if it's ever distributed.
-    static let baseURLString = "http://10.0.4.44:8099"
+    /// The address ClearFin currently talks to, resolved from the named
+    /// list in Settings (`ClearFinServerAddress`, edited via
+    /// `ClearFinServerSettingsView`).
+    ///
+    /// DECISION (2026-09): this used to be a single hardcoded LAN address
+    /// with a `TODO` to make it configurable — the blocking issue was
+    /// reaching the Pi from outside the home network (e.g. over Tailscale),
+    /// which needs a second, different address, not just an editable one. A
+    /// named list lets the household keep "Home" and "Away" side by side
+    /// and switch with a tap instead of retyping an IP. A fresh install
+    /// with no saved addresses is seeded once with the old hardcoded
+    /// address under the name "Home", so upgrading doesn't silently lose
+    /// connectivity — it shows up in Settings already filled in.
+    static var baseURLString: String {
+        seedLegacyAddressIfNeeded()
+
+        let addresses = Defaults[.clearFinServerAddresses]
+
+        if let selectedID = Defaults[.selectedClearFinServerAddressID],
+           let selected = addresses.first(where: { $0.id == selectedID })
+        {
+            return selected.urlString
+        }
+
+        return (addresses.first ?? legacyDefaultAddress).urlString
+    }
+
+    /// The address ClearFin talked to before Settings existed. Kept only as
+    /// the seed for `seedLegacyAddressIfNeeded()` and the last-resort
+    /// fallback if the saved list is somehow empty and can't be seeded.
+    private static let legacyDefaultAddress = ClearFinServerAddress(
+        name: "Home",
+        urlString: "http://10.0.4.44:8099"
+    )
+
+    /// Populates the saved address list with `legacyDefaultAddress` the
+    /// first time this runs on an install that has none — either a fresh
+    /// install or an upgrade from before this setting existed. Idempotent:
+    /// once the user has added or removed anything, the list is no longer
+    /// empty and this is a no-op forever after, even if they later delete
+    /// every address on purpose.
+    private static func seedLegacyAddressIfNeeded() {
+        guard Defaults[.clearFinServerAddresses].isEmpty else { return }
+
+        let seeded = legacyDefaultAddress
+        Defaults[.clearFinServerAddresses] = [seeded]
+        Defaults[.selectedClearFinServerAddressID] = seeded.id
+    }
 
     /// Preparing a filtered copy is a stream-copy remux (no video
     /// re-encode), so it's fast relative to its size — but a long movie on

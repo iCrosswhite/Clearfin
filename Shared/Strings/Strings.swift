@@ -292,6 +292,10 @@ internal enum L10n {
   internal static let clearFinLoadingFilteredMovie = L10n.tr("Localizable", "clearFinLoadingFilteredMovie", fallback: "Please wait while your filtered movie loads")
   /// Preparing
   internal static let clearFinPreparing = L10n.tr("Localizable", "clearFinPreparing", fallback: "Preparing")
+  /// ClearFin Server
+  internal static let clearFinServer = L10n.tr("Localizable", "clearFinServer", fallback: "ClearFin Server")
+  /// Choose which saved address ClearFin uses to reach the Pi — Home on your LAN, Away over Tailscale, or whatever you name them.
+  internal static let clearFinServerFooter = L10n.tr("Localizable", "clearFinServerFooter", fallback: "Choose which saved address ClearFin uses to reach the Pi — Home on your LAN, Away over Tailscale, or whatever you name them.")
   /// Client
   internal static let client = L10n.tr("Localizable", "client", fallback: "Client")
   /// Clip
