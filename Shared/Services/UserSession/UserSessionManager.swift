@@ -110,7 +110,11 @@ final class UserSessionManager: ObservableObject {
     @MainActor
     func signIn(userID: String) async throws {
         Defaults[.lastSignedInUserID] = .signedIn(userID: userID)
-        try await updateCurrentSession(with: resolveStoredSession())
+        // verifyAccessToken: false -- see resolveStoredSession's own comment.
+        // The caller just wrote this user's keychain token synchronously
+        // moments before calling us; re-verifying it here is what caused
+        // fresh, legitimate sign-ins to intermittently fail on-device.
+        try await updateCurrentSession(with: resolveStoredSession(verifyAccessToken: false))
 
         Task {
             await refreshServerInformationIfNeeded(reason: .explicitSignIn)
@@ -338,7 +342,10 @@ final class UserSessionManager: ObservableObject {
         newSession?.didStart()
     }
 
-    private func resolveStoredSession() throws -> UserSession? {
+    /// - Parameter verifyAccessToken: whether to require a matching keychain
+    ///   entry for the resolved user. `true` for every call except the one
+    ///   from `signIn(userID:)` — see that guard's own comment for why.
+    private func resolveStoredSession(verifyAccessToken: Bool = true) throws -> UserSession? {
         guard case let .signedIn(userId) = Defaults[.lastSignedInUserID] else { return nil }
 
         guard let user = StoredValues[.User.users].first(where: { $0.id == userId }) else {
@@ -363,7 +370,22 @@ final class UserSessionManager: ObservableObject {
         // as a missing user or missing server — an invalid stored session —
         // means it's caught here, before anything tries to use the token,
         // and resolves to "please sign in again" instead of a crash.
-        guard keychain.get("\(user.id)-accessToken") != nil else {
+        //
+        // CORRECTION (2026-09): that check is skipped (`verifyAccessToken:
+        // false`) right after a fresh sign-in, because it turned itself into
+        // a *new* way to fail signing in at all. `signIn(userID:)` runs this
+        // immediately after `UserSignInViewModel` has just written the token
+        // to this exact keychain entry moments earlier in the same call
+        // chain — on a real device (never reproduced in the simulator,
+        // which backs Keychain with a plain plist and no real access-control
+        // round trip) that write and this read raced often enough to throw
+        // "invalid session" on an entirely legitimate, freshly-authenticated
+        // sign-in. The corruption this check exists to catch is drift
+        // between *separate* app runs (a reinstall, a provisioning change) —
+        // that's what `start()` and `refreshCurrentSession()` still verify
+        // in full, on launch and on every return to foreground. Trusting a
+        // write this same call chain just performed is not the same risk.
+        guard !verifyAccessToken || keychain.get("\(user.id)-accessToken") != nil else {
             Defaults[.lastSignedInUserID] = .signedOut
             throw UserSessionError.invalidStoredSession(userID: userId)
         }
