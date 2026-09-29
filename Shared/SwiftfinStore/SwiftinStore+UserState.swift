@@ -11,6 +11,7 @@ import FactoryKit
 import Foundation
 import JellyfinAPI
 import KeychainSwift
+import Logging
 import Pulse
 import UIKit
 
@@ -39,14 +40,54 @@ extension UserState {
             // token directly: an empty string fails authentication the same
             // way Release builds already handled this, which is a
             // re-login prompt, not a crash.
-            guard let accessToken = Container.shared.keychainService().get("\(id)-accessToken") else {
-                return ""
+            //
+            // CORRECTION (2026-09): that alone traded the crash for a new,
+            // quieter failure — confirmed against the live server's own
+            // logs ("Token is required. URL GET /socket") immediately
+            // after a fresh sign-in that had *just* written this exact
+            // token moments earlier in the same call chain. This looked
+            // at first like the classic write/read race and got a small
+            // bounded retry here as a defensive measure. It wasn't one:
+            // instrumenting the write side (see the setter below) showed
+            // `KeychainSwift.set` returning `false` with `lastResultCode
+            // == errSecMissingEntitlement (-34018)` every single time,
+            // immediately, no delay involved — a hard permission failure,
+            // not a timing gap. Traced to the app having no
+            // `keychain-access-groups` entitlement at all; see
+            // `Swiftfin.entitlements`, added alongside this. The retry
+            // stays as cheap insurance against any other transient cause,
+            // but it was never what was actually failing here.
+            let keychain = Container.shared.keychainService()
+            let key = "\(id)-accessToken"
+
+            for attempt in 0 ..< 3 {
+                if let accessToken = keychain.get(key), accessToken.isNotEmpty {
+                    return accessToken
+                }
+
+                if attempt < 2 {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
             }
 
-            return accessToken
+            return ""
         }
         nonmutating set {
-            Container.shared.keychainService().set(newValue, forKey: "\(id)-accessToken")
+            let keychain = Container.shared.keychainService()
+            let key = "\(id)-accessToken"
+
+            if !keychain.set(newValue, forKey: key) {
+                // See the DECISION above the getter: a `false` here has
+                // been an actual permission failure (missing keychain
+                // entitlement) at least once, not a fluke — worth a real
+                // log line rather than failing silently, since every
+                // caller downstream just sees an empty token with no clue
+                // why.
+                Logger.swiftfin().error(
+                    "Failed to write keychain access token",
+                    metadata: ["resultCode": .stringConvertible(keychain.lastResultCode)]
+                )
+            }
         }
     }
 
