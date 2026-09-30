@@ -6,6 +6,7 @@
 // Copyright (c) 2026 Jellyfin & Jellyfin Contributors
 //
 
+import FactoryKit
 import SwiftUI
 
 extension ItemView {
@@ -16,6 +17,7 @@ extension ItemView {
         private enum Action: Hashable {
             case played
             case favorite
+            case download
             case trailers
             case more
         }
@@ -25,6 +27,11 @@ extension ItemView {
 
         @Router
         private var router
+
+        #if os(iOS)
+        @Injected(\.downloadManager)
+        private var downloadManager
+        #endif
 
         @FocusState
         private var focusedAction: Action?
@@ -144,6 +151,34 @@ extension ItemView {
                     .isSelected(isFavorited)
                     .focused($focusedAction, equals: .favorite)
                 }
+
+                // MARK: Download
+
+                // DECISION (2026-09): downloads are iOS-only (no Downloads
+                // tab or offline storage story on tvOS — see
+                // `DownloadListView`/`downloadList` route, both already
+                // `#if os(iOS)`), so this button is too. Tapping it goes
+                // straight to `DownloadTaskView` rather than starting a
+                // download inline: that screen is where the filtered/
+                // original choice and progress/play states already live,
+                // and duplicating any of that here would just be a second,
+                // divergent copy of the same state machine.
+                #if os(iOS)
+                if provider.item.canBePlayed {
+                    Button {
+                        let task = downloadManager.task(for: provider.item) ?? DownloadTask(item: provider.item)
+                        router.route(to: .downloadTask(downloadTask: task))
+                    } label: {
+                        materialLabel(
+                            L10n.download,
+                            systemImage: "arrow.down.circle",
+                            tint: .primary,
+                            isFocused: focusedAction == .download
+                        )
+                    }
+                    .focused($focusedAction, equals: .download)
+                }
+                #endif
 
                 // MARK: Trailer
 
