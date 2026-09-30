@@ -57,6 +57,23 @@ extension UserState {
             // `Swiftfin.entitlements`, added alongside this. The retry
             // stays as cheap insurance against any other transient cause,
             // but it was never what was actually failing here.
+            //
+            // DECISION (2026-09): adding that entitlement didn't fix the
+            // Simulator either — confirmed by inspecting the actually-
+            // installed build with `codesign -d --entitlements`, which
+            // showed a completely empty entitlements dict regardless of
+            // whether the build came from `xcodebuild` (unsigned, or
+            // signed with a real team ID) or Xcode's own Run button. The
+            // Simulator always signs ad-hoc and appears to strip custom
+            // entitlements entirely on this Xcode/OS combination — not
+            // something a project setting can fix. Real devices go
+            // through full provisioning-profile signing instead, so this
+            // is Simulator-only. `simulatorKeychainFallback` below is the
+            // pragmatic response: a shadow copy that exists *only* in
+            // Simulator builds (the `#if targetEnvironment(simulator)`
+            // means this code isn't even compiled into a device binary),
+            // so Simulator testing works without weakening a real
+            // install's actual Keychain-backed security at all.
             let keychain = Container.shared.keychainService()
             let key = "\(id)-accessToken"
 
@@ -68,6 +85,10 @@ extension UserState {
                 if attempt < 2 {
                     Thread.sleep(forTimeInterval: 0.02)
                 }
+            }
+
+            if let fallback = UserState.simulatorKeychainFallback(key) {
+                return fallback
             }
 
             return ""
@@ -87,6 +108,7 @@ extension UserState {
                     "Failed to write keychain access token",
                     metadata: ["resultCode": .stringConvertible(keychain.lastResultCode)]
                 )
+                UserState.setSimulatorKeychainFallback(newValue, forKey: key)
             }
         }
     }
@@ -102,15 +124,35 @@ extension UserState {
 
     var pin: String {
         get {
-            guard let pin = Container.shared.keychainService().get("\(id)-pin") else {
-                assertionFailure("pin missing in keychain")
-                return ""
+            // CORRECTION (2026-09): matches `accessToken` above -- same
+            // `assertionFailure` crash risk, same Simulator entitlement
+            // failure, same fix. See that property's DECISION comments
+            // for the full story; not repeated here to avoid the two
+            // drifting out of sync with each other.
+            let keychain = Container.shared.keychainService()
+            let key = "\(id)-pin"
+
+            if let pin = keychain.get(key), pin.isNotEmpty {
+                return pin
             }
 
-            return pin
+            if let fallback = UserState.simulatorKeychainFallback(key) {
+                return fallback
+            }
+
+            return ""
         }
         nonmutating set {
-            Container.shared.keychainService().set(newValue, forKey: "\(id)-pin")
+            let keychain = Container.shared.keychainService()
+            let key = "\(id)-pin"
+
+            if !keychain.set(newValue, forKey: key) {
+                Logger.swiftfin().error(
+                    "Failed to write keychain pin",
+                    metadata: ["resultCode": .stringConvertible(keychain.lastResultCode)]
+                )
+                UserState.setSimulatorKeychainFallback(newValue, forKey: key)
+            }
         }
     }
 
@@ -131,6 +173,34 @@ extension UserState {
             StoredValues[.User.accessPolicy(id: id)] = newValue
         }
     }
+
+    // DECISION (2026-09): backing `accessToken` and `pin` with UserDefaults
+    // whenever their real Keychain write fails, Simulator-only. Real
+    // devices provision properly and don't hit this at all; on Simulator,
+    // `#if targetEnvironment(simulator)` means this code is compiled out
+    // of a device binary entirely -- there is no code path by which a real
+    // install's token or PIN ever touches UserDefaults instead of the
+    // Keychain. `UserDefaults.standard` (not the app suite) deliberately,
+    // so this never gets swept up in anything that clears app-suite
+    // defaults on sign-out and silently outlives the session it belongs
+    // to -- resetting the Simulator itself is the actual cleanup path,
+    // same as it already is for the Keychain these two properties
+    // normally use.
+    #if targetEnvironment(simulator)
+    private static func simulatorKeychainFallback(_ key: String) -> String? {
+        UserDefaults.standard.string(forKey: "simulatorKeychainFallback-\(key)")
+    }
+
+    private static func setSimulatorKeychainFallback(_ value: String, forKey key: String) {
+        UserDefaults.standard.set(value, forKey: "simulatorKeychainFallback-\(key)")
+    }
+    #else
+    private static func simulatorKeychainFallback(_ key: String) -> String? {
+        nil
+    }
+
+    private static func setSimulatorKeychainFallback(_ value: String, forKey key: String) {}
+    #endif
 }
 
 extension UserState {
