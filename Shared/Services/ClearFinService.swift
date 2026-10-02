@@ -7,6 +7,7 @@
 //
 
 import Defaults
+import FactoryKit
 import Foundation
 
 /// Single source of truth for talking to the ClearFin companion server
@@ -35,8 +36,20 @@ enum ClearFinService {
     /// connectivity — it shows up in Settings already filled in.
     static var baseURLString: String {
         seedLegacyAddressIfNeeded()
+        seedTailscaleAddressIfNeeded()
 
         let addresses = Defaults[.clearFinServerAddresses]
+
+        // When the Jellyfin connection in use is the Tailscale one, the
+        // ClearFin server has to be reached the same way — the home address
+        // is unreachable from outside. Follows the connection automatically
+        // so nobody has to flip Home/Away by hand.
+        if let host = Container.shared.currentUserSession()?.server.effectiveServerURL.host,
+           host.hasPrefix("100."),
+           let tailscale = addresses.first(where: { URL(string: $0.urlString)?.host?.hasPrefix("100.") == true })
+        {
+            return tailscale.urlString
+        }
 
         if let selectedID = Defaults[.selectedClearFinServerAddressID],
            let selected = addresses.first(where: { $0.id == selectedID })
@@ -45,6 +58,20 @@ enum ClearFinService {
         }
 
         return (addresses.first ?? legacyDefaultAddress).urlString
+    }
+
+    /// Adds the Tailscale address once, so away-from-home use works without
+    /// setup. Remembered, so deleting it in Settings sticks.
+    private static func seedTailscaleAddressIfNeeded() {
+        let flag = "didSeedTailscaleClearFinAddress"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        UserDefaults.standard.set(true, forKey: flag)
+
+        var addresses = Defaults[.clearFinServerAddresses]
+        guard !addresses.contains(where: { URL(string: $0.urlString)?.host?.hasPrefix("100.") == true }) else { return }
+
+        addresses.append(ClearFinServerAddress(name: "Tailscale", urlString: "http://\(ServerState.tailscaleHost):8099"))
+        Defaults[.clearFinServerAddresses] = addresses
     }
 
     /// The address ClearFin talked to before Settings existed. Kept only as

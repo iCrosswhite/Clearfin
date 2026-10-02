@@ -253,6 +253,8 @@ extension ServerConnectionManager: UserSessionService {
     func willStart(userSession: UserSession) async {
         self.userSession = userSession
 
+        userSession.server.ensureTailscaleConnection()
+
         await resolveActiveConnection()
     }
 

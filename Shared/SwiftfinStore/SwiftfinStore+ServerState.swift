@@ -7,6 +7,7 @@
 //
 
 import CoreStore
+import Defaults
 import FactoryKit
 import Foundation
 import JellyfinAPI
@@ -84,6 +85,43 @@ extension ServerState {
 
     var effectiveServerURL: URL {
         activeServerConnection?.url ?? currentURL
+    }
+
+    /// DECISION (2026-10): the household reaches the Pi away from home over
+    /// Tailscale, at a fixed tailnet address. Rather than ask everyone to
+    /// add that as a second connection by hand, a server that lives on the
+    /// home network gets it added once, after its home address, with
+    /// automatic switching turned on — at home the home address answers
+    /// first; anywhere else it falls through to Tailscale. Done once per
+    /// server (remembered), so removing it later in Settings sticks.
+    static let tailscaleHost = "100.119.198.91"
+
+    func ensureTailscaleConnection() {
+        let flag = "didSeedTailscaleConnection-\(id)"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+
+        var connections = ensureServerConnections()
+        let isHomeServer = connections.contains { $0.url.host?.hasPrefix("10.0.") == true }
+        guard isHomeServer else { return }
+
+        UserDefaults.standard.set(true, forKey: flag)
+
+        guard !connections.contains(where: { $0.url.host == Self.tailscaleHost }),
+              let url = URL(string: "http://\(Self.tailscaleHost):8096")
+        else { return }
+
+        connections.append(
+            ServerConnection(
+                id: UUID().uuidString,
+                name: "Tailscale",
+                url: url,
+                interface: .any,
+                priority: connections.count
+            )
+        )
+        serverConnections = connections
+        isAutoSwitchEnabled = true
+        Defaults[.Experimental.serverConnectionAutoSwitch] = true
     }
 
     func ensureServerConnections() -> [ServerConnection] {
