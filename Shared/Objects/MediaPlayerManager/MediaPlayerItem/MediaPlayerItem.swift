@@ -140,6 +140,8 @@ class MediaPlayerItem: ViewModel, MediaPlayerObserver {
         if !isOffline {
             observers.append(MediaProgressObserver(item: self))
             observers.append(MediaSegmentObserver(item: self))
+        } else {
+            observers.append(OfflineProgressObserver(item: baseItem))
         }
     }
 

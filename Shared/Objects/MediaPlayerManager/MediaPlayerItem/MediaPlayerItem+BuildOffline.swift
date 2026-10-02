@@ -29,7 +29,13 @@ extension MediaPlayerItem {
     static func buildOffline(for downloadTask: DownloadTask) throws -> MediaPlayerItem {
 
         let logger = Logger.swiftfin()
-        let item = downloadTask.item
+        var item = downloadTask.item
+
+        // Resume from where the movie was last left on this device. The
+        // position saved in the download's metadata is from the moment it
+        // was downloaded and says nothing about offline viewing since.
+        let savedTicks = OfflineProgressStore.positionTicks(for: item)
+        item.userData?.playbackPositionTicks = savedTicks
 
         guard let url = downloadTask.getMediaURL() else {
             logger.error("No local media file for downloaded item: \(item.displayTitle)")
