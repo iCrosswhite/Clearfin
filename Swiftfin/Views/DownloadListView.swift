@@ -14,14 +14,21 @@ struct DownloadListView: View {
     var viewModel: DownloadListViewModel
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            ForEach(viewModel.items) { item in
-                DownloadTaskRow(downloadTask: item)
+        Group {
+            if viewModel.items.isEmpty {
+                ContentUnavailableView("No downloads yet", systemImage: "arrow.down.circle")
+            } else {
+                ScrollView(showsIndicators: false) {
+                    ForEach(viewModel.items) { item in
+                        DownloadTaskRow(downloadTask: item)
+                    }
+                }
             }
         }
         .navigationTitle(L10n.downloads)
         .backport
         .toolbarTitleDisplayMode(.inline)
+        .onAppear { viewModel.refresh() }
     }
 }
 

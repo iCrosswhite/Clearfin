@@ -134,6 +134,18 @@ extension TabItem {
         }
     }
 
+    #if os(iOS)
+    static var downloads: TabItem {
+        TabItem(
+            id: "downloads",
+            title: L10n.downloads,
+            systemImage: "arrow.down.circle.fill"
+        ) {
+            DownloadListView(viewModel: .init())
+        }
+    }
+    #endif
+
     static var liveTV: TabItem {
         TabItem(
             id: "live-tv",

@@ -20,6 +20,12 @@ class DownloadListViewModel: ViewModel {
     override init() {
         super.init()
 
+        refresh()
+    }
+
+    // The Downloads tab stays mounted, so the list is re-read each time it
+    // appears rather than only at init.
+    func refresh() {
         items = downloadManager.downloadedItems()
     }
 }
