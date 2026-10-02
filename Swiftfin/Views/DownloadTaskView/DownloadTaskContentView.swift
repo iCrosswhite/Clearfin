@@ -104,14 +104,35 @@ extension DownloadTaskView {
                         .frame(height: 50)
                         .disabled(isCheckingForSegments)
                     case let .downloading(progress):
+                        if downloadTask.isPreparing {
+                            let build = downloadTask.prepareProgress
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                ProgressView(value: Double(build?.percent ?? 0), total: 100)
+
+                                HStack {
+                                    Text(build?.label.isEmpty == false ? build!.label : L10n.clearFinPreparing)
+
+                                    Spacer()
+
+                                    Text("\(build?.percent ?? 0)%")
+                                }
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal)
+                        }
+
                         HStack {
 //                            CircularProgressView(progress: progress)
 //                                .buttonStyle(.plain)
 //                                .frame(width: 30, height: 30)
 
-                            // swiftlint:disable:next hard_coded_display_string
-                            Text("\(Int(progress * 100))%")
-                                .foregroundColor(.secondary)
+                            if !downloadTask.isPreparing {
+                                // swiftlint:disable:next hard_coded_display_string
+                                Text("\(Int(progress * 100))%")
+                                    .foregroundColor(.secondary)
+                            }
 
                             Spacer()
 

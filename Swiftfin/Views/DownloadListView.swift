@@ -60,18 +60,18 @@ extension DownloadListView {
             switch downloadTask.state {
             case let .downloading(progress):
                 if downloadTask.isPreparing {
-                    if let build = downloadTask.prepareProgress {
-                        ProgressView(value: Double(build.percent), total: 100)
+                    let build = downloadTask.prepareProgress
 
-                        Text("Preparing filtered copy… \(build.percent)%")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ProgressView()
-                            .progressViewStyle(.linear)
+                    ProgressView(value: Double(build?.percent ?? 0), total: 100)
 
-                        Text("Preparing filtered copy…")
-                            .foregroundStyle(.secondary)
+                    HStack {
+                        Text(build?.label.isEmpty == false ? build!.label : L10n.clearFinPreparing)
+
+                        Spacer()
+
+                        Text("\(build?.percent ?? 0)%")
                     }
+                    .foregroundStyle(.secondary)
                 } else {
                     ProgressView(value: progress)
 

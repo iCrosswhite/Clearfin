@@ -209,11 +209,19 @@ class DownloadTask: NSObject, ObservableObject {
 
             // The prepare call blocks until the build is done, so poll the
             // server's progress alongside it for the Downloads screen.
+            // Seeded at 0% so there is a bar straight away: the server only
+            // reports once ffmpeg is underway and never for a cached copy.
+            await MainActor.run {
+                self.prepareProgress = .init(percent: 0, label: L10n.clearFinPreparing)
+            }
+
             let progressPoller = Task { [weak self] in
                 while !Task.isCancelled {
-                    let progress = await ClearFinService.buildProgress(itemID: itemID)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+
+                    guard let progress = await ClearFinService.buildProgress(itemID: itemID) else { continue }
                     await MainActor.run { self?.prepareProgress = progress }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             }
             defer {
