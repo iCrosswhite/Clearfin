@@ -42,11 +42,17 @@ def log(msg):
 
 
 def load_patterns():
+    """[(category, [word patterns])]. A multi-word line matches those words in a row."""
     patterns = []
+    category = "profanity"
     for line in WORDLIST.read_text().splitlines():
         line = line.strip()
-        if line and not line.startswith("#"):
-            patterns.append(re.compile(rf"^(?:{line})$", re.I))
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            category = line[1:-1].strip().lower()
+            continue
+        patterns.append((category, [re.compile(rf"^(?:{tok})$", re.I) for tok in line.split()]))
     return patterns
 
 
@@ -106,34 +112,87 @@ def transcribe(item_id, audio_path):
         # owns the middle of the overlap so nothing is counted twice.
         lo = cs if first else cs + OVERLAP_SECONDS / 2
         hi = float("inf") if last else cs + CHUNK_SECONDS + OVERLAP_SECONDS / 2
-        for seg in result["segments"]:
+        for seg_index, seg in enumerate(result["segments"]):
             for w in seg.get("words", []):
                 start, end = w["start"] + cs, w["end"] + cs
                 if lo <= start < hi:
-                    words.append({"word": w["word"], "start": start, "end": end})
+                    # `seg` identifies the sentence, for building the quote.
+                    words.append({"word": w["word"], "start": start, "end": end, "seg": (i, seg_index)})
     return words
+
+
+QUOTE_MIN_WORDS = 9
+QUOTE_MAX_BEFORE = 14
+QUOTE_MAX_AFTER = 14
+
+
+def build_quote(words, first, last):
+    """
+    The line the word came from, with the flagged words wrapped in {{ }}.
+    Starts from the whole sentence Whisper put it in, borrows neighbouring
+    sentences if that's too short to judge the context, and trims to a
+    readable length either side.
+    """
+    lo, hi = first, last
+    seg = words[first]["seg"]
+    while lo > 0 and words[lo - 1]["seg"] == seg:
+        lo -= 1
+    while hi < len(words) - 1 and words[hi + 1]["seg"] == seg:
+        hi += 1
+
+    while hi - lo + 1 < QUOTE_MIN_WORDS and (lo > 0 or hi < len(words) - 1):
+        if lo > 0:
+            lo -= 1
+        if hi - lo + 1 < QUOTE_MIN_WORDS and hi < len(words) - 1:
+            hi += 1
+
+    lo = max(lo, first - QUOTE_MAX_BEFORE)
+    hi = min(hi, last + QUOTE_MAX_AFTER)
+
+    parts = []
+    for idx in range(lo, hi + 1):
+        text = words[idx]["word"].strip()
+        if first <= idx <= last:
+            core = text.rstrip(".,!?;:\"')…—-")
+            text = "{{" + core + "}}" + text[len(core):]
+        parts.append(text)
+    quote = " ".join(parts)
+    quote = quote.replace("}} {{", " ")
+    return ("… " if lo > 0 else "") + quote + (" …" if hi < len(words) - 1 else "")
 
 
 def detect(words):
     patterns = load_patterns()
+    normalised = [normalise(w["word"]) for w in words]
+
+    # (first word index, last word index, category)
     hits = []
-    for w in words:
-        n = normalise(w["word"])
-        if n and any(p.match(n) for p in patterns):
-            hits.append({"word": w["word"].strip().strip(".,!?\"'"), "start": w["start"], "end": w["end"]})
+    for i in range(len(words)):
+        for category, toks in patterns:
+            end = i + len(toks) - 1
+            if end < len(words) and all(normalised[i + k] and toks[k].match(normalised[i + k]) for k in range(len(toks))):
+                hits.append((i, end, category))
+                break
 
+    # Join hits that touch ("oh my" + "god"), keeping the stronger category.
     merged = []
-    for h in hits:
-        if merged and h["start"] - merged[-1]["end"] < MERGE_GAP:
-            merged[-1]["end"] = h["end"]
-            merged[-1]["word"] += " " + h["word"]
+    for first, last, category in hits:
+        if merged and words[first]["start"] - words[merged[-1][1]]["end"] < MERGE_GAP and merged[-1][2] == category:
+            merged[-1][1] = max(merged[-1][1], last)
         else:
-            merged.append(dict(h))
+            merged.append([first, last, category])
 
-    return [
-        {"word": m["word"], "start": max(0.0, m["start"] - PAD_BEFORE), "end": m["end"] + PAD_AFTER}
-        for m in merged
-    ]
+    detections = []
+    for first, last, category in merged:
+        matched = " ".join(words[k]["word"].strip().strip(".,!?\"'") for k in range(first, last + 1))
+        detections.append({
+            "word": matched,
+            "category": category,
+            "quote": build_quote(words, first, last),
+            "start": max(0.0, words[first]["start"] - PAD_BEFORE),
+            "end": words[last]["end"] + PAD_AFTER,
+        })
+    return detections
 
 
 def process(job):

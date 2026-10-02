@@ -93,6 +93,15 @@ def init_db():
             conn.execute("ALTER TABLE segments ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
         if "note" not in cols:
             conn.execute("ALTER TABLE segments ADD COLUMN note TEXT")
+        # `enabled = 0` means "found, but left in" — the user switched it off.
+        # Such segments are kept (so the choice survives) but ignored by the
+        # filtered-copy build, the cache key and the apps.
+        if "enabled" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        if "quote" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN quote TEXT")
+        if "category" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN category TEXT")
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS process_jobs (
@@ -129,7 +138,7 @@ def get_item_segments(item_id):
     with get_db() as conn:
         rows = conn.execute(
             "SELECT type, start_ticks, end_ticks FROM segments "
-            "WHERE item_id = ? ORDER BY start_ticks",
+            "WHERE item_id = ? AND enabled = 1 ORDER BY start_ticks",
             (item_id,),
         ).fetchall()
     return [
@@ -671,10 +680,15 @@ def image(item_id):
 
 @app.route("/api/segments/<item_id>", methods=["GET"])
 def get_segments(item_id):
+    # The iPhone/Apple TV apps call this without `all` and must never see a
+    # switched-off segment, or they would enforce it live.
+    include_all = request.args.get("all") == "1"
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, item_id, type, start_ticks, end_ticks, source, note "
-            "FROM segments WHERE item_id = ? ORDER BY start_ticks",
+            "SELECT id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category "
+            "FROM segments WHERE item_id = ? "
+            + ("" if include_all else "AND enabled = 1 ")
+            + "ORDER BY start_ticks",
             (item_id,),
         ).fetchall()
     items = [
@@ -686,6 +700,9 @@ def get_segments(item_id):
             "EndTicks": row["end_ticks"],
             "Source": row["source"],
             "Note": row["note"],
+            "Enabled": bool(row["enabled"]),
+            "Quote": row["quote"],
+            "Category": row["category"],
         }
         for row in rows
     ]
@@ -817,16 +834,20 @@ def process_fail(item_id):
 @app.route("/api/process/<item_id>/complete", methods=["POST"])
 def process_complete(item_id):
     """
-    Receives the detections: [{start, end, word}] in seconds, already padded by
-    the worker. Replaces any previous automatic mutes for this movie, and
-    skips any detection that overlaps something already marked by hand.
+    Receives the detections: [{start, end, word, quote, category}] in seconds,
+    already padded by the worker.
+
+    Never deletes or changes anything already there. A re-scan only adds
+    detections that don't overlap an existing segment, so switches the user
+    has flipped and times they've nudged are safe. Profanity starts switched
+    on; deity references start switched off — they're flagged for a decision
+    rather than muted by default.
     """
     body = request.json or {}
     detections = body.get("detections", [])
 
     with get_db() as conn:
-        conn.execute("DELETE FROM segments WHERE item_id = ? AND source = 'auto'", (item_id,))
-        manual = conn.execute(
+        existing = conn.execute(
             "SELECT start_ticks, end_ticks FROM segments WHERE item_id = ?", (item_id,)
         ).fetchall()
 
@@ -836,12 +857,19 @@ def process_complete(item_id):
             end = int(round(float(d["end"]) * 10)) * 1_000_000
             if end <= start:
                 continue
-            if any(start < m["end_ticks"] + 5_000_000 and end > m["start_ticks"] - 5_000_000 for m in manual):
+            if any(start < m["end_ticks"] + 5_000_000 and end > m["start_ticks"] - 5_000_000 for m in existing):
                 continue
+            category = d.get("category") or "profanity"
             conn.execute(
-                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note) "
-                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?)",
-                (str(uuid.uuid4()), item_id, start, end, str(d.get("word", ""))[:60]),
+                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category) "
+                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?, ?, ?, ?)",
+                (
+                    str(uuid.uuid4()), item_id, start, end,
+                    str(d.get("word", ""))[:60],
+                    0 if category == "deity" else 1,
+                    str(d.get("quote", ""))[:400] or None,
+                    category,
+                ),
             )
             added += 1
 
@@ -852,6 +880,16 @@ def process_complete(item_id):
         )
         conn.commit()
     return jsonify({"added": added})
+
+
+@app.route("/api/segments/<segment_id>/enabled", methods=["PUT"])
+def set_segment_enabled(segment_id):
+    """Switches a segment on (censored) or off (left in) without losing it."""
+    enabled = 1 if (request.json or {}).get("Enabled") else 0
+    with get_db() as conn:
+        cur = conn.execute("UPDATE segments SET enabled = ? WHERE id = ?", (enabled, segment_id))
+        conn.commit()
+    return ("", 204) if cur.rowcount else (jsonify({"error": "segment not found"}), 404)
 
 
 @app.route("/api/process/<item_id>/audio", methods=["GET"])
@@ -915,7 +953,7 @@ def segments_summary():
     the static rule, relying on that is a trap for whoever reads it next.
     """
     with get_db() as conn:
-        rows = conn.execute("SELECT DISTINCT item_id FROM segments").fetchall()
+        rows = conn.execute("SELECT DISTINCT item_id FROM segments WHERE enabled = 1").fetchall()
     return jsonify({"ItemIds": [row["item_id"] for row in rows]})
 
 

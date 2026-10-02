@@ -202,7 +202,41 @@
         #process-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
         #process-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
         .badge-auto { background: rgba(62,107,150,0.25); color: #8fb4d9; }
-        .seg-note { font-size: 0.75rem; color: var(--text-secondary); flex-shrink: 0; }
+        .badge-deity { background: rgba(167,139,250,0.18); color: #c4b5fd; }
+        .seg-main { flex: 1; min-width: 0; }
+        .seg-top { display: flex; align-items: center; gap: 10px; }
+        .seg-quote {
+            margin-top: 7px;
+            font-size: 0.82rem;
+            line-height: 1.45;
+            color: var(--text-secondary);
+            font-style: italic;
+        }
+        .seg-quote mark {
+            background: rgba(251,146,60,0.18);
+            color: var(--mute);
+            font-style: normal;
+            font-weight: 700;
+            padding: 0 3px;
+            border-radius: 3px;
+        }
+        .segment-row.auto { align-items: flex-start; }
+        .segment-row.auto .badge, .segment-row.auto .seg-delete, .segment-row.auto .switch { margin-top: 1px; }
+        .segment-row.off { opacity: 0.6; }
+        .segment-row.off .seg-time { text-decoration: line-through; text-decoration-color: var(--text-secondary); }
+        .switch { position: relative; flex-shrink: 0; width: 42px; height: 24px; cursor: pointer; }
+        .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+        .switch .track {
+            position: absolute; inset: 0; background: var(--card);
+            border: 1px solid var(--border); border-radius: 999px; transition: background 0.15s;
+        }
+        .switch .track::after {
+            content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+            background: #cfd8e3; border-radius: 50%; transition: transform 0.15s;
+        }
+        .switch input:checked + .track { background: var(--accent); }
+        .switch input:checked + .track::after { transform: translateX(18px); background: #fff; }
+        .switch-label { flex-shrink: 0; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.4px; color: var(--text-secondary); width: 52px; text-align: right; }
 
         /* ── Segments List ── */
         #segments-list { margin-bottom: 32px; }
@@ -419,83 +453,7 @@
         }
         @keyframes spin { to { transform: rotate(360deg); } }
 
-        /* ── Automatic scan ──
-       Queues the movie for the Mac worker and polls until it finishes. The
-       job lives on the server, so leaving this page (or closing it) doesn't
-       stop anything — coming back to the movie picks the progress up again. */
-    let processPollTimer = null;
-
-    function setProcessUI(job, workerOnline) {
-        const btn = document.getElementById('process-btn');
-        const text = document.getElementById('process-text');
-        const bar = document.getElementById('process-bar');
-        const fill = bar.firstElementChild;
-        text.classList.remove('error');
-
-        const active = job.status === 'queued' || job.status === 'running';
-        btn.disabled = active;
-        btn.textContent = job.status === 'done' || job.status === 'error' ? 'Process again' : 'Process';
-        bar.style.display = active ? 'block' : 'none';
-
-        if (job.status === 'queued') {
-            fill.style.width = '0%';
-            text.textContent = workerOnline
-                ? 'Queued — starting in a moment…'
-                : 'Queued. Your Mac isn’t connected right now; the scan will start as soon as it is.';
-        } else if (job.status === 'running') {
-            fill.style.width = (job.percent || 0) + '%';
-            text.textContent = `${job.label || 'Working'} — ${job.percent || 0}%`;
-        } else if (job.status === 'done') {
-            text.textContent = job.found
-                ? `Done. Added ${job.found} mute${job.found === 1 ? '' : 's'} (tagged AUTO) — review them below.`
-                : 'Done. No new profanity found.';
-        } else if (job.status === 'error') {
-            text.textContent = 'The scan failed: ' + (job.error || 'unknown error');
-            text.classList.add('error');
-        } else {
-            text.textContent = 'Listens to the movie on your Mac and mutes the profanity it finds. You can review and adjust every mute below.';
-        }
-    }
-
-    async function refreshProcess(id, previousStatus) {
-        clearTimeout(processPollTimer);
-        if (!currentItem || currentItem.id !== id) return;
-
-        let job, workerOnline = true;
-        try {
-            job = await (await fetch(`/api/process/${id}`)).json();
-            workerOnline = (await (await fetch('/api/process/worker')).json()).online;
-        } catch { processPollTimer = setTimeout(() => refreshProcess(id, previousStatus), 4000); return; }
-
-        if (!currentItem || currentItem.id !== id) return;
-        setProcessUI(job, workerOnline);
-
-        if (previousStatus && previousStatus !== 'done' && job.status === 'done') {
-            await loadSegments();
-            toast(job.found ? `Scan found ${job.found} mute${job.found === 1 ? '' : 's'} ✓` : 'Scan finished — nothing found');
-        }
-
-        if (job.status === 'queued' || job.status === 'running') {
-            processPollTimer = setTimeout(() => refreshProcess(id, job.status), 2000);
-        }
-    }
-
-    async function startProcess() {
-        if (!currentItem) return;
-        const id = currentItem.id;
-        const btn = document.getElementById('process-btn');
-        btn.disabled = true;
-        try {
-            await fetch(`/api/process/${id}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: currentItem.name }),
-            });
-        } catch { toast('Could not reach the Clearfin server'); btn.disabled = false; return; }
-        refreshProcess(id, 'queued');
-    }
-
-    /* ── Toast ── */
+        /* ── Toast ── */
         #toast {
             position: fixed;
             bottom: 28px;
@@ -575,7 +533,7 @@
     <div id="process-panel">
         <div id="process-row">
             <button id="process-btn" onclick="startProcess()">Process</button>
-            <span id="process-text">Listens to the movie on your Mac and mutes the profanity it finds. You can review and adjust every mute below.</span>
+            <span id="process-text">Listens to the movie on your Mac and finds profanity and references to God. Each find shows the line it came from, with a switch: on censors it, off leaves it in. Running it again only adds new finds.</span>
         </div>
         <div id="process-bar"><div></div></div>
     </div>
@@ -874,7 +832,7 @@
 
     /* ── Segments ── */
     async function loadSegments() {
-        const res = await fetch(`/api/segments/${currentItem.id}`);
+        const res = await fetch(`/api/segments/${currentItem.id}?all=1`);
         const data = res.ok ? await res.json() : { Items: [] };
         renderSegments(data.Items || []);
     }
@@ -889,14 +847,35 @@
         el.innerHTML = segs.map((s, i) => {
             const mute = s.Type === 'Commercial';
             const isEditing = s.Id === editingSegmentId;
-            return `
+            const auto = s.Source === 'auto';
+            const on = s.Enabled !== false;
+            const badges = `<span class="badge ${mute ? 'badge-mute' : 'badge-skip'}">${mute ? 'MUTE' : 'SKIP'}</span>` +
+                (auto ? `<span class="badge ${s.Category === 'deity' ? 'badge-deity' : 'badge-auto'}" title="Found by the automatic scan">${s.Category === 'deity' ? 'DEITY' : 'AUTO'}</span>` : '');
+            const controls = `<span class="seg-hint">${isEditing ? 'editing…' : ''}</span>` +
+                (auto ? `<span class="switch-label">${on ? 'CENSORED' : 'LEFT IN'}</span>
+                    <label class="switch" title="On: this word is censored. Off: it is left in.">
+                        <input type="checkbox" data-toggle="${s.Id}" ${on ? 'checked' : ''}><span class="track"></span>
+                    </label>` : '') +
+                `<button class="seg-delete" data-delete="${s.Id}" title="Remove">✕</button>`;
+
+            if (!auto) {
+                return `
                 <div class="segment-row ${isEditing ? 'editing' : ''}" data-index="${i}" title="Click to edit">
-                    <span class="badge ${mute ? 'badge-mute' : 'badge-skip'}">${mute ? 'MUTE' : 'SKIP'}</span>
-                    ${s.Source === 'auto' ? '<span class="badge badge-auto" title="Found by the automatic scan">AUTO</span>' : ''}
+                    ${badges}
                     <span class="seg-time">${formatTicks(s.StartTicks)} → ${formatTicks(s.EndTicks)}</span>
-                    ${s.Note ? `<span class="seg-note">${esc(s.Note)}</span>` : ''}
-                    <span class="seg-hint">${isEditing ? 'editing…' : ''}</span>
-                    <button class="seg-delete" data-delete="${s.Id}" title="Remove">✕</button>
+                    ${controls}
+                </div>`;
+            }
+            return `
+                <div class="segment-row auto ${isEditing ? 'editing' : ''} ${on ? '' : 'off'}" data-index="${i}" title="Click to edit the timing">
+                    <div class="seg-main">
+                        <div class="seg-top">
+                            ${badges}
+                            <span class="seg-time">${formatTicks(s.StartTicks)} → ${formatTicks(s.EndTicks)}</span>
+                        </div>
+                        ${s.Quote ? `<div class="seg-quote">“${renderQuote(s.Quote)}”</div>` : ''}
+                    </div>
+                    ${controls}
                 </div>`;
         }).join('');
 
@@ -906,8 +885,25 @@
             const seg = segs[parseInt(row.dataset.index)];
 
             row.addEventListener('click', event => {
-                if (event.target.closest('.seg-delete')) return;
+                if (event.target.closest('.seg-delete, .switch')) return;
                 startEditing(seg);
+            });
+        });
+
+        el.querySelectorAll('input[data-toggle]').forEach(box => {
+            box.addEventListener('change', async () => {
+                const id = box.dataset.toggle;
+                const enabled = box.checked;
+                const res = await fetch(`/api/segments/${id}/enabled`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ Enabled: enabled }),
+                });
+                if (!res.ok) { toast('Could not save that change'); box.checked = !enabled; return; }
+                const row = box.closest('.segment-row');
+                row.classList.toggle('off', !enabled);
+                row.querySelector('.switch-label').textContent = enabled ? 'CENSORED' : 'LEFT IN';
+                toast(enabled ? 'Will be censored' : 'Will be left in');
             });
         });
 
@@ -1314,6 +1310,82 @@
         }
     });
 
+    /* ── Automatic scan ──
+       Queues the movie for the Mac worker and polls until it finishes. The
+       job lives on the server, so leaving this page (or closing it) doesn't
+       stop anything — coming back to the movie picks the progress up again. */
+    let processPollTimer = null;
+
+    function setProcessUI(job, workerOnline) {
+        const btn = document.getElementById('process-btn');
+        const text = document.getElementById('process-text');
+        const bar = document.getElementById('process-bar');
+        const fill = bar.firstElementChild;
+        text.classList.remove('error');
+
+        const active = job.status === 'queued' || job.status === 'running';
+        btn.disabled = active;
+        btn.textContent = job.status === 'done' || job.status === 'error' ? 'Process again' : 'Process';
+        bar.style.display = active ? 'block' : 'none';
+
+        if (job.status === 'queued') {
+            fill.style.width = '0%';
+            text.textContent = workerOnline
+                ? 'Queued — starting in a moment…'
+                : 'Queued. Your Mac isn’t connected right now; the scan will start as soon as it is.';
+        } else if (job.status === 'running') {
+            fill.style.width = (job.percent || 0) + '%';
+            text.textContent = `${job.label || 'Working'} — ${job.percent || 0}%`;
+        } else if (job.status === 'done') {
+            text.textContent = job.found
+                ? `Done. Added ${job.found} mute${job.found === 1 ? '' : 's'} (tagged AUTO) — review them below.`
+                : 'Done. No new profanity found.';
+        } else if (job.status === 'error') {
+            text.textContent = 'The scan failed: ' + (job.error || 'unknown error');
+            text.classList.add('error');
+        } else {
+            text.textContent = 'Listens to the movie on your Mac and finds profanity and references to God. Each find shows the line it came from, with a switch: on censors it, off leaves it in. Running it again only adds new finds.';
+        }
+    }
+
+    async function refreshProcess(id, previousStatus) {
+        clearTimeout(processPollTimer);
+        if (!currentItem || currentItem.id !== id) return;
+
+        let job, workerOnline = true;
+        try {
+            job = await (await fetch(`/api/process/${id}`)).json();
+            workerOnline = (await (await fetch('/api/process/worker')).json()).online;
+        } catch { processPollTimer = setTimeout(() => refreshProcess(id, previousStatus), 4000); return; }
+
+        if (!currentItem || currentItem.id !== id) return;
+        setProcessUI(job, workerOnline);
+
+        if (previousStatus && previousStatus !== 'done' && job.status === 'done') {
+            await loadSegments();
+            toast(job.found ? `Scan found ${job.found} mute${job.found === 1 ? '' : 's'} ✓` : 'Scan finished — nothing found');
+        }
+
+        if (job.status === 'queued' || job.status === 'running') {
+            processPollTimer = setTimeout(() => refreshProcess(id, job.status), 2000);
+        }
+    }
+
+    async function startProcess() {
+        if (!currentItem) return;
+        const id = currentItem.id;
+        const btn = document.getElementById('process-btn');
+        btn.disabled = true;
+        try {
+            await fetch(`/api/process/${id}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: currentItem.name }),
+            });
+        } catch { toast('Could not reach the Clearfin server'); btn.disabled = false; return; }
+        refreshProcess(id, 'queued');
+    }
+
     /* ── Toast ── */
     let toastTimer;
     function toast(msg) {
@@ -1322,6 +1394,12 @@
         el.classList.add('show');
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+    }
+
+    /* The scan wraps the censored words in double curly braces; escape everything else first
+       so quoted dialogue can never inject markup. */
+    function renderQuote(q) {
+        return esc(q).replace(/\{\{(.+?)\}\}/g, '<mark>$1</mark>');
     }
 
     function esc(s) {

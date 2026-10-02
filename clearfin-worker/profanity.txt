@@ -1,10 +1,14 @@
-# Words the scan mutes. One pattern per line (regular expressions, matched
-# against a whole word, ignoring capitals and punctuation). Lines starting
-# with # are ignored. Edit freely — the worker re-reads this file for every
-# movie, no restart needed.
+# Words the scan flags. One pattern per line (regular expressions, matched
+# against a whole word, ignoring capitals and punctuation). A line with
+# several space-separated patterns matches those words in a row. Lines
+# starting with # are ignored. Edit freely — the worker re-reads this file for
+# every movie, no restart needed.
 #
-# Left out on purpose (add them back if you want them): god, jesus, christ,
-# oh my god, crap, suck, idiot, stupid.
+# Two sections. Anything under [profanity] starts switched ON (censored);
+# anything under [deity] starts switched OFF (flagged, left in until you
+# decide). Left out on purpose: crap, suck, idiot, stupid.
+
+[profanity]
 
 # strong
 f+u+c+k\w*
@@ -31,3 +35,12 @@ goddam\w*
 hell|hell's
 (bad|jack|dumb|smart|kick|hard|fat)?ass(es|hole|holes|hat|hats|y)?
 piss\w*
+
+[deity]
+god
+jesus
+christ
+good lord
+dear lord
+oh lord
+lord almighty
