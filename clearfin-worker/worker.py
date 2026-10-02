@@ -117,8 +117,8 @@ def transcribe(item_id, audio_path):
                 start, end = w["start"] + cs, w["end"] + cs
                 if lo <= start < hi:
                     # `seg` identifies the sentence, for building the quote.
-                    words.append({"word": w["word"], "start": start, "end": end, "seg": (i, seg_index)})
-    return words
+                    words.append({"word": w["word"], "start": start, "end": end, "seg": (i, seg_index), "p": w.get("probability", 1.0)})
+    return words, audio
 
 
 QUOTE_MIN_WORDS = 9
@@ -189,9 +189,56 @@ def detect(words):
             "word": matched,
             "category": category,
             "quote": build_quote(words, first, last),
+            "confidence": round(min(words[k].get("p", 1.0) for k in range(first, last + 1)), 2),
+            "match_start": words[first]["start"],
             "start": max(0.0, words[first]["start"] - PAD_BEFORE),
             "end": words[last]["end"] + PAD_AFTER,
         })
+    return detections
+
+
+# A find must be heard again, at about the same moment and with at least this
+# confidence, when a short stretch around it is transcribed on its own.
+VERIFY_MARGIN = 8.0
+VERIFY_TOLERANCE = 2.0
+VERIFY_MIN_CONFIDENCE = 0.4
+
+
+def verify(item_id, audio, detections):
+    """
+    DECISION (2026-10): Whisper sometimes invents words (typically a swear or
+    "God") in loud action or music with no clear speech. On Civil War the
+    long scan produced two "fuck"s that were never spoken. Those inventions
+    don't survive a second listen: transcribe just a few seconds around each
+    find and see whether the word comes back. Finds that don't confirm are
+    sent as unverified, and start switched off.
+    """
+    import mlx_whisper
+
+    sr = 16000
+    patterns = load_patterns()
+    total = len(audio) / sr
+    for n, d in enumerate(detections):
+        report(item_id, 92 + 6 * (n / max(1, len(detections))), f"Double-checking finds ({n + 1} of {len(detections)})")
+        lo = max(0.0, d["match_start"] - VERIFY_MARGIN)
+        hi = min(total, d["end"] + VERIFY_MARGIN)
+        result = mlx_whisper.transcribe(
+            audio[int(lo * sr):int(hi * sr)],
+            path_or_hf_repo=MODEL,
+            word_timestamps=True,
+            language="en",
+            condition_on_previous_text=False,
+            verbose=None,
+        )
+        best = 0.0
+        for seg in result["segments"]:
+            for w in seg.get("words", []):
+                if abs(w["start"] + lo - d["match_start"]) <= VERIFY_TOLERANCE:
+                    word = normalise(w["word"])
+                    if word and any(toks[0].match(word) for _, toks in patterns):
+                        best = max(best, w.get("probability", 0.0))
+        d["verified"] = best >= VERIFY_MIN_CONFIDENCE
+        d["verify_confidence"] = round(best, 2)
     return detections
 
 
@@ -206,12 +253,17 @@ def process(job):
         log(f"  audio: {size / 1e6:.0f} MB")
 
         started = time.time()
-        words = transcribe(item_id, audio_path)
+        words, audio = transcribe(item_id, audio_path)
         log(f"  transcribed {len(words)} words in {time.time() - started:.0f}s")
 
-    report(item_id, 95, "Finding profanity")
-    detections = detect(words)
-    log(f"  {len(detections)} mutes")
+        report(item_id, 92, "Finding profanity")
+        detections = detect(words)
+        log(f"  {len(detections)} candidates; double-checking")
+        detections = verify(item_id, audio, detections)
+        log(f"  {sum(1 for d in detections if d['verified'])} confirmed, {sum(1 for d in detections if not d['verified'])} unverified")
+
+    for d in detections:
+        d.pop("match_start", None)
 
     r = requests.post(f"{SERVER}/api/process/{item_id}/complete", json={"detections": detections}, timeout=30)
     r.raise_for_status()

@@ -202,6 +202,7 @@
         #process-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
         #process-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
         .badge-auto { background: rgba(62,107,150,0.25); color: #8fb4d9; }
+        .badge-unverified { background: rgba(248,113,113,0.16); color: #fca5a5; }
         .badge-deity { background: rgba(167,139,250,0.18); color: #c4b5fd; }
         .seg-main { flex: 1; min-width: 0; }
         .seg-top { display: flex; align-items: center; gap: 10px; }
@@ -850,7 +851,8 @@
             const auto = s.Source === 'auto';
             const on = s.Enabled !== false;
             const badges = `<span class="badge ${mute ? 'badge-mute' : 'badge-skip'}">${mute ? 'MUTE' : 'SKIP'}</span>` +
-                (auto ? `<span class="badge ${s.Category === 'deity' ? 'badge-deity' : 'badge-auto'}" title="Found by the automatic scan">${s.Category === 'deity' ? 'DEITY' : 'AUTO'}</span>` : '');
+                (auto ? `<span class="badge ${s.Category === 'deity' ? 'badge-deity' : 'badge-auto'}" title="Found by the automatic scan">${s.Category === 'deity' ? 'DEITY' : 'AUTO'}</span>` : '') +
+                (auto && s.Verified === false ? '<span class="badge badge-unverified" title="Heard once, but not confirmed on a second listen — it may not actually be spoken. Listen to it before switching on.">UNVERIFIED</span>' : '');
             const controls = `<span class="seg-hint">${isEditing ? 'editing…' : ''}</span>` +
                 (auto ? `<span class="switch-label">${on ? 'CENSORED' : 'LEFT IN'}</span>
                     <label class="switch" title="On: this word is censored. Off: it is left in.">

@@ -102,6 +102,12 @@ def init_db():
             conn.execute("ALTER TABLE segments ADD COLUMN quote TEXT")
         if "category" not in cols:
             conn.execute("ALTER TABLE segments ADD COLUMN category TEXT")
+        # 0 = the scan heard this word once but not on a second listen, so it
+        # may not actually be spoken (see verify() in the Mac worker).
+        if "verified" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
+        if "confidence" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN confidence REAL")
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS process_jobs (
@@ -685,7 +691,7 @@ def get_segments(item_id):
     include_all = request.args.get("all") == "1"
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category "
+            "SELECT id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category, verified, confidence "
             "FROM segments WHERE item_id = ? "
             + ("" if include_all else "AND enabled = 1 ")
             + "ORDER BY start_ticks",
@@ -703,6 +709,8 @@ def get_segments(item_id):
             "Enabled": bool(row["enabled"]),
             "Quote": row["quote"],
             "Category": row["category"],
+            "Verified": bool(row["verified"]),
+            "Confidence": row["confidence"],
         }
         for row in rows
     ]
@@ -840,8 +848,8 @@ def process_complete(item_id):
     Never deletes or changes anything already there. A re-scan only adds
     detections that don't overlap an existing segment, so switches the user
     has flipped and times they've nudged are safe. Profanity starts switched
-    on; deity references start switched off — they're flagged for a decision
-    rather than muted by default.
+    on; deity references and unverified finds start switched off — they're
+    flagged for a decision rather than muted by default.
     """
     body = request.json or {}
     detections = body.get("detections", [])
@@ -860,15 +868,18 @@ def process_complete(item_id):
             if any(start < m["end_ticks"] + 5_000_000 and end > m["start_ticks"] - 5_000_000 for m in existing):
                 continue
             category = d.get("category") or "profanity"
+            verified = 0 if d.get("verified") is False else 1
             conn.execute(
-                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category) "
-                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?, ?, ?, ?)",
+                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category, verified, confidence) "
+                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?, ?, ?, ?, ?, ?)",
                 (
                     str(uuid.uuid4()), item_id, start, end,
                     str(d.get("word", ""))[:60],
-                    0 if category == "deity" else 1,
+                    0 if (category == "deity" or not verified) else 1,
                     str(d.get("quote", ""))[:400] or None,
                     category,
+                    verified,
+                    d.get("verify_confidence"),
                 ),
             )
             added += 1
