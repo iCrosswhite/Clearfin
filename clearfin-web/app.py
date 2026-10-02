@@ -157,21 +157,57 @@ def segments_cache_key(segments):
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
-def run_ffmpeg(args, label=""):
+def run_ffmpeg(args, label="", duration=None, on_progress=None, timeout=3600):
     """
     Runs ffmpeg non-interactively. Without -nostdin and a disconnected stdin,
     ffmpeg can block forever waiting for keyboard input when run from a
     script/container with no real TTY attached — this is what caused prepare
     requests to hang indefinitely. A timeout is also set as a hard backstop.
+
+    If `duration` (seconds of output expected) and `on_progress` are given,
+    `on_progress(fraction)` is called as ffmpeg reports how much it has
+    written, so slow stages can show real progress instead of sitting still.
+
+    CORRECTION (2026-10): the backstop was 600s, which killed the audio-mute
+    pass on a full-length movie (it re-encodes the whole soundtrack and takes
+    longer than that on the Pi), failing the entire build.
     """
     started = time.monotonic()
-    subprocess.run(
-        ["ffmpeg", "-y", "-nostdin", *args],
-        check=True,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=600,
-    )
+
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(
+            ["ffmpeg", "-y", "-nostdin", "-progress", "pipe:1", "-nostats", *args],
+            stdout=subprocess.PIPE,
+            stderr=err,
+            stdin=subprocess.DEVNULL,
+            text=True,
+        )
+
+        try:
+            for line in proc.stdout:
+                if time.monotonic() - started > timeout:
+                    proc.kill()
+                    raise subprocess.TimeoutExpired(args, timeout)
+
+                if on_progress and duration and line.startswith("out_time_us="):
+                    try:
+                        microseconds = int(line.split("=", 1)[1])
+                    except ValueError:
+                        continue
+                    if microseconds >= 0:
+                        on_progress(min(1.0, microseconds / 1_000_000 / duration))
+
+            proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+        if proc.returncode != 0:
+            err.seek(0)
+            raise subprocess.CalledProcessError(
+                proc.returncode, args, stderr=err.read()
+            )
+
     elapsed = time.monotonic() - started
     print(f"[ClearFin] ffmpeg stage '{label}' took {elapsed:.1f}s", flush=True)
 
@@ -375,15 +411,18 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
         if cursor < duration:
             keep_ranges.append((cursor, duration))
 
-        # Stage accounting for the progress bar: one step per trim, one for
-        # the concat, plus one for the audio pass when there are mutes.
-        total_stages = len(keep_ranges) + 1 + (1 if mutes else 0)
-        completed_stages = 0
+        # Progress accounting. The audio-mute pass re-encodes the whole
+        # soundtrack and dwarfs the stream-copy trims and the concat, so it
+        # carries most of the weight; within a stage ffmpeg's own progress
+        # fills in the fraction so the bar moves continuously.
+        MUTE_WEIGHT = 20
+        total_weight = (MUTE_WEIGHT if mutes else 0) + len(keep_ranges) + 1
+        completed_weight = 0
 
-        def report(label):
+        def report(label, stage_fraction=0.0, stage_weight=0):
             _set_build_progress(
                 item_id,
-                percent=(completed_stages / total_stages) * 100,
+                percent=((completed_weight + stage_fraction * stage_weight) / total_weight) * 100,
                 label=label,
             )
 
@@ -434,15 +473,16 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
                 "-c:a", "aac",
                 "-sn", "-dn",
                 str(muted_path),
-            ], label="mute audio mix")
+            ], label="mute audio mix", duration=duration,
+                on_progress=lambda f: report("Muting audio", f, MUTE_WEIGHT))
 
             source_path = str(muted_path)
-            completed_stages += 1
+            completed_weight += MUTE_WEIGHT
             report("Muted audio")
 
         for i, (a, b) in enumerate(keep_ranges):
             if b - a < 0.5:
-                completed_stages += 1
+                completed_weight += 1
                 continue
 
             report(f"Trimming part {i + 1} of {len(keep_ranges)}")
@@ -455,10 +495,14 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
                 "-i", source_path,
                 "-c", "copy", "-avoid_negative_ts", "make_zero",
                 str(part),
-            ], label=f"trim part_{i} ({a:.1f}-{b:.1f})")
+            ], label=f"trim part_{i} ({a:.1f}-{b:.1f})",
+                duration=b - a,
+                on_progress=lambda f, i=i: report(
+                    f"Trimming part {i + 1} of {len(keep_ranges)}", f, 1
+                ))
             part_paths.append(part)
 
-            completed_stages += 1
+            completed_weight += 1
             report(f"Trimmed part {i + 1} of {len(keep_ranges)}")
 
         if not part_paths:
@@ -475,7 +519,7 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
             label="concat",
         )
 
-        completed_stages += 1
+        completed_weight += 1
         report("Joined scenes")
 
         # Audio was already muted before the cuts, so the joined file is the
