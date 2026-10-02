@@ -70,9 +70,14 @@ enum ClearFinService {
     }
 
     /// Preparing a filtered copy is a stream-copy remux (no video
-    /// re-encode), so it's fast relative to its size — but a long movie on
-    /// Pi-class hardware still needs real headroom.
-    private static let prepareTimeout: TimeInterval = 120
+    /// re-encode), so it's fast relative to its size — but a full movie on
+    /// Pi-class hardware takes several minutes. The server sends nothing
+    /// until the build finishes, so this is effectively the total wait.
+    ///
+    /// CORRECTION (2026-10): was 120s, which gave up on a real movie
+    /// (Ant-Man) while the server was still happily building it. The server
+    /// serializes builds per item, so a retry just joins the same build.
+    private static let prepareTimeout: TimeInterval = 1800
 
     /// Segment lookups gate user-facing UI (the filtered/original prompt),
     /// so they must fail fast rather than hang the interface.

@@ -84,6 +84,10 @@ class DownloadTask: NSObject, ObservableObject {
     @Published
     private(set) var isPreparing = false
 
+    /// Server-reported progress of the filtered build, while preparing.
+    @Published
+    private(set) var prepareProgress: ClearFinService.BuildProgress?
+
     private var downloadTask: Task<Void, Never>?
 
     private var isTransferringMedia = false
@@ -202,6 +206,20 @@ class DownloadTask: NSObject, ObservableObject {
             // a download the user believes is filtered but silently isn't
             // is the single worst outcome for this feature.
             let prepareResult: ClearFinService.PrepareResult
+
+            // The prepare call blocks until the build is done, so poll the
+            // server's progress alongside it for the Downloads screen.
+            let progressPoller = Task { [weak self] in
+                while !Task.isCancelled {
+                    let progress = await ClearFinService.buildProgress(itemID: itemID)
+                    await MainActor.run { self?.prepareProgress = progress }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+            defer {
+                progressPoller.cancel()
+                DispatchQueue.main.async { self.prepareProgress = nil }
+            }
 
             do {
                 prepareResult = try await ClearFinService.prepareFilteredCopy(itemID: itemID)
