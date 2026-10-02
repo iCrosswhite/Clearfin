@@ -13,24 +13,64 @@ struct DownloadListView: View {
     @ObservedObject
     var viewModel: DownloadListViewModel
 
+    @State
+    private var taskToDelete: DownloadTask?
+
     var body: some View {
         Group {
             if viewModel.items.isEmpty {
                 ContentUnavailableView("No downloads yet", systemImage: "arrow.down.circle")
             } else {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(viewModel.items) { item in
-                            DownloadTaskRow(downloadTask: item)
-                        }
+                List {
+                    ForEach(viewModel.items) { item in
+                        DownloadTaskRow(downloadTask: item)
+                            .listRowInsets(.init())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    taskToDelete = item
+                                } label: {
+                                    Label(L10n.delete, systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    taskToDelete = item
+                                } label: {
+                                    Label(L10n.delete, systemImage: "trash")
+                                }
+                            }
                     }
                 }
+                .listStyle(.plain)
             }
         }
         .navigationTitle(L10n.downloads)
         .backport
         .toolbarTitleDisplayMode(.inline)
         .onAppear { viewModel.refresh() }
+        .confirmationDialog(
+            taskToDelete?.item.displayTitle ?? "",
+            isPresented: Binding(
+                get: { taskToDelete != nil },
+                set: {
+                    if !$0 {
+                        taskToDelete = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(L10n.delete, role: .destructive) {
+                if let task = taskToDelete {
+                    viewModel.delete(task)
+                }
+                taskToDelete = nil
+            }
+        } message: {
+            Text("This removes the movie from your iPhone. You can download it again later.")
+        }
     }
 }
 

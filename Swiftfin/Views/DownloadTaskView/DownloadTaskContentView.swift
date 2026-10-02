@@ -31,6 +31,9 @@ extension DownloadTaskView {
         private var isPresentingFilterChoice: Bool = false
 
         @State
+        private var isConfirmingDelete: Bool = false
+
+        @State
         private var isCheckingForSegments: Bool = false
 
         @State
@@ -178,9 +181,26 @@ extension DownloadTaskView {
                             )
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+
+                            Button(L10n.delete, role: .destructive) {
+                                isConfirmingDelete = true
+                            }
+                            .padding(.top, 8)
                         }
                     }
                 }
+            }
+            .confirmationDialog(
+                downloadTask.item.displayTitle,
+                isPresented: $isConfirmingDelete,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.delete, role: .destructive) {
+                    downloadManager.delete(task: downloadTask)
+                    router.dismiss()
+                }
+            } message: {
+                Text("This removes the movie from your iPhone. You can download it again later.")
             }
             .confirmationDialog(
                 downloadTask.item.displayTitle,

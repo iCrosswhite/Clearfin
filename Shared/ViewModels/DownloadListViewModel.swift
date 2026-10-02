@@ -32,6 +32,11 @@ class DownloadListViewModel: ViewModel {
             .sink { [weak self] _ in self?.refresh() }
     }
 
+    func delete(_ task: DownloadTask) {
+        downloadManager.delete(task: task)
+        refresh()
+    }
+
     // The Downloads tab stays mounted, so the list is re-read each time it
     // appears rather than only at init.
     func refresh() {

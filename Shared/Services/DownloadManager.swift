@@ -72,6 +72,17 @@ class DownloadManager: ObservableObject {
         remove(task: task)
     }
 
+    /// Removes a download from this device entirely: stops it if it's still
+    /// running, then deletes the movie, its images and its saved progress.
+    func delete(task: DownloadTask) {
+        if case .downloading = task.state {
+            task.cancel()
+        }
+
+        task.deleteRootFolder()
+        remove(task: task)
+    }
+
     func remove(task: DownloadTask) {
         downloads.removeAll(where: { $0.item == task.item })
     }
