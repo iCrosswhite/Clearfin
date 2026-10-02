@@ -152,8 +152,15 @@ def jellyfin_item_info(item_id):
     return local_path, duration
 
 
+# Bump when the way filtered files are built changes in a way that makes old
+# cached files wrong. It's part of the cache key, so every movie built the old
+# way is rebuilt the next time it's requested instead of being served forever.
+#   2 (2026-10): audio re-encode with TNS off — see _build_filtered_file_locked.
+FILTER_BUILD_VERSION = 2
+
+
 def segments_cache_key(segments):
-    raw = "|".join(f"{s['type']}:{s['start']}:{s['end']}" for s in segments)
+    raw = f"v{FILTER_BUILD_VERSION}|" + "|".join(f"{s['type']}:{s['start']}:{s['end']}" for s in segments)
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -471,6 +478,19 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
                 "-c:v", "copy",
                 "-af", ",".join(filters),
                 "-c:a", "aac",
+                # DECISION (2026-10): TNS (temporal noise shaping) off.
+                # ffmpeg's built-in AAC encoder emits TNS frames that Apple's
+                # decoder (iPhone, Apple TV, AirPlay — everything using
+                # AVPlayer) quietly drops. Each dropped frame shifts all later
+                # audio ~20ms earlier relative to the video, so a movie
+                # slowly slipped out of sync, with an audible glitch at each
+                # drop. Measured on Ant-Man: 293ms lost in the first 5.5
+                # minutes with TNS on, exactly 0ms with it off (decoding the
+                # same encoder output with ffmpeg showed no loss, which is why
+                # this only ever showed on Apple devices). The other optional
+                # encoder features (PNS, intensity stereo, M/S) were tested
+                # individually and are not involved.
+                "-aac_tns", "0",
                 "-sn", "-dn",
                 str(muted_path),
             ], label="mute audio mix", duration=duration,
