@@ -283,7 +283,10 @@ enum ClearFinService {
     /// the user *why* a clean copy couldn't be produced — silently handing
     /// back an unfiltered movie is exactly the failure mode this feature
     /// exists to prevent.
-    static func prepareFilteredCopy(itemID: String) async throws -> PrepareResult {
+    static func prepareFilteredCopy(
+        itemID: String,
+        fetch: ((URLRequest) async throws -> Data)? = nil
+    ) async throws -> PrepareResult {
         guard let url = URL(string: "\(baseURLString)/api/prepare/\(itemID)") else {
             throw PrepareError.badResponse
         }
@@ -294,7 +297,11 @@ enum ClearFinService {
         let data: Data
 
         do {
-            (data, _) = try await URLSession.shared.data(for: request)
+            if let fetch {
+                data = try await fetch(request)
+            } else {
+                (data, _) = try await URLSession.shared.data(for: request)
+            }
         } catch let error as URLError {
             switch error.code {
             case .timedOut:

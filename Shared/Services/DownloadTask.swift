@@ -230,7 +230,10 @@ class DownloadTask: NSObject, ObservableObject {
             }
 
             do {
-                prepareResult = try await ClearFinService.prepareFilteredCopy(itemID: itemID)
+                prepareResult = try await ClearFinService.prepareFilteredCopy(
+                    itemID: itemID,
+                    fetch: { try await BackgroundTransfers.shared.data(for: $0) }
+                )
             } catch let error as ClearFinService.PrepareError {
                 logger.error("ClearFin: filtered download failed for \(self.item.displayTitle): \(error.reason)")
                 throw DownloadError.filteredCopyUnavailable(error)
@@ -250,17 +253,28 @@ class DownloadTask: NSObject, ObservableObject {
 
         resolvedFilterChoice = .original
 
-        let request = Paths.getDownload(itemID: itemID)
-        let response = try await userSession.client.download(for: request, delegate: self)
+        // The token travels as `api_key` in the URL because a background
+        // session's request is built here rather than by the Jellyfin client.
+        guard let downloadURL = userSession.client.url(
+            with: Paths.getDownload(itemID: itemID),
+            queryAPIKey: true
+        ) else { throw URLError(.badURL) }
 
-        let subtype = response.response.mimeSubtype
+        let (temporaryURL, response) = try await BackgroundTransfers.shared.download(
+            URLRequest(url: downloadURL),
+            onProgress: { [weak self] written, total in
+                self?.handleMediaProgress(written: written, total: total)
+            }
+        )
+
+        let subtype = response.mimeSubtype
         let mediaExtension = subtype == nil ? "" : ".\(subtype!)"
 
         do {
             try FileManager.default.createDirectory(at: downloadFolder, withIntermediateDirectories: true)
 
             try FileManager.default.moveItem(
-                at: response.value,
+                at: temporaryURL,
                 to: downloadFolder.appendingPathComponent("Media\(mediaExtension)")
             )
         } catch {
@@ -278,10 +292,12 @@ class DownloadTask: NSObject, ObservableObject {
     /// `URLSession` holds on its delegate.
     private func downloadFilteredMedia(from url: URL, to downloadFolder: URL) async throws {
 
-        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
-        let (temporaryURL, _) = try await session.download(from: url)
+        let (temporaryURL, _) = try await BackgroundTransfers.shared.download(
+            URLRequest(url: url),
+            onProgress: { [weak self] written, total in
+                self?.handleMediaProgress(written: written, total: total)
+            }
+        )
 
         do {
             try FileManager.default.createDirectory(at: downloadFolder, withIntermediateDirectories: true)
@@ -296,6 +312,38 @@ class DownloadTask: NSObject, ObservableObject {
         } catch {
             logger.error("Error saving filtered media for: \(item.displayTitle) with error: \(error.localizedDescription)")
             throw error
+        }
+    }
+
+    private func handleMediaProgress(written: Int64, total: Int64) {
+        guard isTransferringMedia, total > 0 else { return }
+
+        let now = Date()
+
+        // Delegate callbacks can arrive hundreds of times a second; the UI
+        // doesn't need more than a few updates a second.
+        let isFinished = written >= total
+        guard isFinished || now.timeIntervalSince(lastPublishDate) >= 0.15 else { return }
+        lastPublishDate = now
+
+        // Speed over a half-second window, smoothed so the number doesn't jitter.
+        var speed = bytesPerSecond
+        let window = now.timeIntervalSince(speedSampleDate)
+        if window >= 0.5 {
+            let instant = Double(written - speedSampleBytes) / window
+            speed = speed == 0 ? instant : speed * 0.6 + instant * 0.4
+            speedSampleDate = now
+            speedSampleBytes = written
+        }
+
+        let progress = Double(written) / Double(total)
+
+        DispatchQueue.main.async {
+            self.isPreparing = false
+            self.bytesDownloaded = written
+            self.totalBytes = total
+            self.bytesPerSecond = speed
+            self.state = .downloading(progress)
         }
     }
 
@@ -474,35 +522,7 @@ extension DownloadTask: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard isTransferringMedia, totalBytesExpectedToWrite > 0 else { return }
-
-        let now = Date()
-
-        // Delegate callbacks can arrive hundreds of times a second; the UI
-        // doesn't need more than a few updates a second.
-        let isFinished = totalBytesWritten >= totalBytesExpectedToWrite
-        guard isFinished || now.timeIntervalSince(lastPublishDate) >= 0.15 else { return }
-        lastPublishDate = now
-
-        // Speed over a half-second window, smoothed so the number doesn't jitter.
-        var speed = bytesPerSecond
-        let window = now.timeIntervalSince(speedSampleDate)
-        if window >= 0.5 {
-            let instant = Double(totalBytesWritten - speedSampleBytes) / window
-            speed = speed == 0 ? instant : speed * 0.6 + instant * 0.4
-            speedSampleDate = now
-            speedSampleBytes = totalBytesWritten
-        }
-
-        let progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-
-        DispatchQueue.main.async {
-            self.isPreparing = false
-            self.bytesDownloaded = totalBytesWritten
-            self.totalBytes = totalBytesExpectedToWrite
-            self.bytesPerSecond = speed
-            self.state = .downloading(progress)
-        }
+        handleMediaProgress(written: totalBytesWritten, total: totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
