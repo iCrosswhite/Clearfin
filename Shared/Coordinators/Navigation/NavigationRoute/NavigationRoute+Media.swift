@@ -83,12 +83,26 @@ struct VideoPlayerViewShim: View {
 
     let manager: MediaPlayerManager
 
+    /// DECISION (2026-10): a downloaded movie always uses Apple's player
+    /// when the file is one Apple's player can open (MP4/M4V/MOV — which is
+    /// what filtered downloads are). Only that player can AirPlay or send
+    /// video to a TV over a wired HDMI adapter; the VLC-based player can do
+    /// neither, so it's only used for downloads Apple's player can't open at
+    /// all (the original MKV files). Streaming still follows the setting.
+    private var usesNativePlayer: Bool {
+        if let item = manager.playbackItem, item.isOffline {
+            return ["mp4", "m4v", "mov"].contains(item.url.pathExtension.lowercased())
+        }
+
+        return Defaults[.VideoPlayer.videoPlayerType] != .swiftfin
+    }
+
     var body: some View {
         Group {
-            if Defaults[.VideoPlayer.videoPlayerType] == .swiftfin {
-                VideoPlayer()
-            } else {
+            if usesNativePlayer {
                 NativeVideoPlayer()
+            } else {
+                VideoPlayer()
             }
         }
         .colorScheme(.dark) // use over `preferredColorScheme(.dark)` to not have destination change
