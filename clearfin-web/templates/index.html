@@ -5,17 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ClearFin</title>
     <style>
+        /* DECISION (2026-10): smokey-blue palette matches the Clearfin app
+           icon (iOS/tvOS), derived from its navy background (#0B2443)
+           instead of the generic purple this page started with. */
         :root {
-            --bg: #111118;
-            --surface: #1c1c26;
-            --card: #252533;
-            --accent: #7b5cf0;
-            --accent-hover: #6a4de0;
+            --bg: #0a111c;
+            --surface: #121c2c;
+            --card: #1a2638;
+            --accent: #3e6b96;
+            --accent-hover: #4d7fae;
             --skip: #4ade80;
             --mute: #fb923c;
             --danger: #f87171;
             --text: #f0f0f8;
-            --text-secondary: #8080a0;
+            --text-secondary: #7f93ab;
             --border: rgba(255,255,255,0.08);
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -43,8 +46,7 @@
             padding: 4px 0;
             font-weight: 600;
         }
-        header h1 { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.5px; }
-        header h1 span { color: var(--accent); }
+        #logo { height: 34px; width: 34px; border-radius: 8px; flex-shrink: 0; }
         #search {
             margin-left: auto;
             background: var(--card);
@@ -411,7 +413,7 @@
 
 <header>
     <button id="back-btn" onclick="goBack()">← Back</button>
-    <h1>Clear<span>Fin</span></h1>
+    <img id="logo" src="/static/clearfin-logo.png" alt="Clearfin">
     <div id="lib-tabs">
         <button class="lib-tab active" id="tab-movies" onclick="setLibrary('movies')">Movies</button>
         <button class="lib-tab" id="tab-tv" onclick="setLibrary('tv')">TV Shows</button>
