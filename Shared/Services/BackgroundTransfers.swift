@@ -73,6 +73,10 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
 
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
 
+        // Anything still here belongs to a transfer nobody is waiting for
+        // any more (a failed save, or the app was relaunched), and can be
+        // several gigabytes. New finished files only arrive after this runs.
+        try? FileManager.default.removeItem(at: Self.holdingFolder)
         try? FileManager.default.createDirectory(at: Self.holdingFolder, withIntermediateDirectories: true)
     }
 

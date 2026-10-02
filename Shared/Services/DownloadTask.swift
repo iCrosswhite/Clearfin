@@ -278,7 +278,9 @@ class DownloadTask: NSObject, ObservableObject {
                 to: downloadFolder.appendingPathComponent("Media\(mediaExtension)")
             )
         } catch {
+            try? FileManager.default.removeItem(at: temporaryURL)
             logger.error("Error downloading media for: \(item.displayTitle) with error: \(error.localizedDescription)")
+            throw error
         }
     }
 
@@ -310,6 +312,7 @@ class DownloadTask: NSObject, ObservableObject {
                 to: downloadFolder.appendingPathComponent("Media.mp4")
             )
         } catch {
+            try? FileManager.default.removeItem(at: temporaryURL)
             logger.error("Error saving filtered media for: \(item.displayTitle) with error: \(error.localizedDescription)")
             throw error
         }

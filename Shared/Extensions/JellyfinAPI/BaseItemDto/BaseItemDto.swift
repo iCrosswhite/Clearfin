@@ -497,7 +497,7 @@ extension BaseItemDto {
     var downloadFolder: URL? {
         guard let type, let id else { return nil }
 
-        let root = URL.downloadsDirectory
+        let root = URL.clearfinDownloads
 //            .appendingPathComponent(userSession.user.id)
 
         switch type {
