@@ -404,7 +404,15 @@ final class MediaPlayerManager: ViewModel {
     @Function(\Action.Cases.start)
     private func _start() async throws {
         guard let initialMediaPlayerItemProvider else {
-            await self.stop()
+            // CORRECTION (2026-10): a downloaded movie is played by a manager
+            // created already holding its item (`init(playbackItem:)`), so it
+            // never has a provider. This used to treat that as "nothing to
+            // play" and stop the player the instant the screen appeared,
+            // leaving the file loaded but paused at 0:00 behind a spinner.
+            // Only stop when there really is nothing playing.
+            if playbackItem == nil {
+                await self.stop()
+            }
             return
         }
         self.initialMediaPlayerItemProvider = nil
