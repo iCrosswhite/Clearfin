@@ -174,6 +174,36 @@
             margin-bottom: 10px;
         }
 
+        /* ── Automatic scan ── */
+        #process-panel {
+            background: var(--surface);
+            border-radius: 12px;
+            padding: 16px 18px;
+            margin-bottom: 26px;
+        }
+        #process-row { display: flex; align-items: center; gap: 14px; }
+        #process-btn {
+            flex: none;
+            background: var(--accent);
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            padding: 10px 18px;
+            font-size: 0.9rem;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        #process-btn:hover:not(:disabled) { background: var(--accent-hover); }
+        #process-btn:disabled { opacity: 0.5; cursor: default; }
+        #process-text { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.4; }
+        #process-text.error { color: var(--danger); }
+        #process-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
+        #process-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
+        .badge-auto { background: rgba(62,107,150,0.25); color: #8fb4d9; }
+        .seg-note { font-size: 0.75rem; color: var(--text-secondary); flex-shrink: 0; }
+
         /* ── Segments List ── */
         #segments-list { margin-bottom: 32px; }
         .segment-row {
@@ -389,7 +419,83 @@
         }
         @keyframes spin { to { transform: rotate(360deg); } }
 
-        /* ── Toast ── */
+        /* ── Automatic scan ──
+       Queues the movie for the Mac worker and polls until it finishes. The
+       job lives on the server, so leaving this page (or closing it) doesn't
+       stop anything — coming back to the movie picks the progress up again. */
+    let processPollTimer = null;
+
+    function setProcessUI(job, workerOnline) {
+        const btn = document.getElementById('process-btn');
+        const text = document.getElementById('process-text');
+        const bar = document.getElementById('process-bar');
+        const fill = bar.firstElementChild;
+        text.classList.remove('error');
+
+        const active = job.status === 'queued' || job.status === 'running';
+        btn.disabled = active;
+        btn.textContent = job.status === 'done' || job.status === 'error' ? 'Process again' : 'Process';
+        bar.style.display = active ? 'block' : 'none';
+
+        if (job.status === 'queued') {
+            fill.style.width = '0%';
+            text.textContent = workerOnline
+                ? 'Queued — starting in a moment…'
+                : 'Queued. Your Mac isn’t connected right now; the scan will start as soon as it is.';
+        } else if (job.status === 'running') {
+            fill.style.width = (job.percent || 0) + '%';
+            text.textContent = `${job.label || 'Working'} — ${job.percent || 0}%`;
+        } else if (job.status === 'done') {
+            text.textContent = job.found
+                ? `Done. Added ${job.found} mute${job.found === 1 ? '' : 's'} (tagged AUTO) — review them below.`
+                : 'Done. No new profanity found.';
+        } else if (job.status === 'error') {
+            text.textContent = 'The scan failed: ' + (job.error || 'unknown error');
+            text.classList.add('error');
+        } else {
+            text.textContent = 'Listens to the movie on your Mac and mutes the profanity it finds. You can review and adjust every mute below.';
+        }
+    }
+
+    async function refreshProcess(id, previousStatus) {
+        clearTimeout(processPollTimer);
+        if (!currentItem || currentItem.id !== id) return;
+
+        let job, workerOnline = true;
+        try {
+            job = await (await fetch(`/api/process/${id}`)).json();
+            workerOnline = (await (await fetch('/api/process/worker')).json()).online;
+        } catch { processPollTimer = setTimeout(() => refreshProcess(id, previousStatus), 4000); return; }
+
+        if (!currentItem || currentItem.id !== id) return;
+        setProcessUI(job, workerOnline);
+
+        if (previousStatus && previousStatus !== 'done' && job.status === 'done') {
+            await loadSegments();
+            toast(job.found ? `Scan found ${job.found} mute${job.found === 1 ? '' : 's'} ✓` : 'Scan finished — nothing found');
+        }
+
+        if (job.status === 'queued' || job.status === 'running') {
+            processPollTimer = setTimeout(() => refreshProcess(id, job.status), 2000);
+        }
+    }
+
+    async function startProcess() {
+        if (!currentItem) return;
+        const id = currentItem.id;
+        const btn = document.getElementById('process-btn');
+        btn.disabled = true;
+        try {
+            await fetch(`/api/process/${id}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: currentItem.name }),
+            });
+        } catch { toast('Could not reach the Clearfin server'); btn.disabled = false; return; }
+        refreshProcess(id, 'queued');
+    }
+
+    /* ── Toast ── */
         #toast {
             position: fixed;
             bottom: 28px;
@@ -463,6 +569,15 @@
             <strong>End Edit</strong> where it should stop. It saves using the
             Skip/Mute setting below, then you can click the segment to fine-tune it.
         </p>
+    </div>
+
+    <p class="section-label">Automatic scan</p>
+    <div id="process-panel">
+        <div id="process-row">
+            <button id="process-btn" onclick="startProcess()">Process</button>
+            <span id="process-text">Listens to the movie on your Mac and mutes the profanity it finds. You can review and adjust every mute below.</span>
+        </div>
+        <div id="process-bar"><div></div></div>
     </div>
 
     <p class="section-label">Segments</p>
@@ -728,6 +843,7 @@
 
         setupPlayer(id);
 
+        refreshProcess(id, null);
         await loadSegments();
     }
 
@@ -736,6 +852,7 @@
         // Stop the download and free the connection — without clearing src the
         // browser keeps streaming the file in the background.
         clearTimeout(previewPollTimer);
+        clearTimeout(processPollTimer);
         player.pause();
         player.removeAttribute('src');
         player.load();
@@ -775,7 +892,9 @@
             return `
                 <div class="segment-row ${isEditing ? 'editing' : ''}" data-index="${i}" title="Click to edit">
                     <span class="badge ${mute ? 'badge-mute' : 'badge-skip'}">${mute ? 'MUTE' : 'SKIP'}</span>
+                    ${s.Source === 'auto' ? '<span class="badge badge-auto" title="Found by the automatic scan">AUTO</span>' : ''}
                     <span class="seg-time">${formatTicks(s.StartTicks)} → ${formatTicks(s.EndTicks)}</span>
+                    ${s.Note ? `<span class="seg-note">${esc(s.Note)}</span>` : ''}
                     <span class="seg-hint">${isEditing ? 'editing…' : ''}</span>
                     <button class="seg-delete" data-delete="${s.Id}" title="Remove">✕</button>
                 </div>`;

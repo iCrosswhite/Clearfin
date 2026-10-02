@@ -83,6 +83,30 @@ def init_db():
                 end_ticks   INTEGER NOT NULL
             )
         """)
+        # DECISION (2026-10): segments found by the automatic profanity scan
+        # live in the same table as hand-made ones (so the filtered-copy build
+        # and the cache key treat them identically), tagged `source = 'auto'`
+        # so a re-scan can replace its own results without touching anything
+        # edited by hand.
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(segments)")}
+        if "source" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+        if "note" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN note TEXT")
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS process_jobs (
+                item_id    TEXT PRIMARY KEY,
+                name       TEXT,
+                status     TEXT NOT NULL,
+                percent    INTEGER NOT NULL DEFAULT 0,
+                label      TEXT,
+                error      TEXT,
+                found      INTEGER,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
         conn.commit()
 
 
@@ -649,7 +673,7 @@ def image(item_id):
 def get_segments(item_id):
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, item_id, type, start_ticks, end_ticks "
+            "SELECT id, item_id, type, start_ticks, end_ticks, source, note "
             "FROM segments WHERE item_id = ? ORDER BY start_ticks",
             (item_id,),
         ).fetchall()
@@ -660,10 +684,222 @@ def get_segments(item_id):
             "Type": row["type"],
             "StartTicks": row["start_ticks"],
             "EndTicks": row["end_ticks"],
+            "Source": row["source"],
+            "Note": row["note"],
         }
         for row in rows
     ]
     return jsonify({"Items": items})
+
+
+# ── Automatic profanity scan ──────────────────────────────────────────────────
+#
+# The scan itself (speech-to-text) is far too heavy for the Pi, so it runs on
+# the Mac. This side is only a queue: the page queues a movie, a worker on the
+# Mac polls for it, pulls the movie's audio from here, and posts the detected
+# words back. Nothing connects *to* the Mac, so it can sleep, move networks,
+# or be off entirely — queued movies just wait.
+
+_worker_last_seen = 0.0
+STALE_RUNNING_SECONDS = 600
+
+
+def _job_json(row):
+    if row is None:
+        return {"status": "none"}
+    return {
+        "status": row["status"],
+        "percent": row["percent"],
+        "label": row["label"],
+        "error": row["error"],
+        "found": row["found"],
+    }
+
+
+@app.route("/api/process/worker", methods=["GET"])
+def process_worker_status():
+    return jsonify({"online": (time.time() - _worker_last_seen) < 30})
+
+
+@app.route("/api/process/next", methods=["GET"])
+def process_next():
+    """Called by the Mac worker. Claims the oldest queued movie, if any."""
+    global _worker_last_seen
+    _worker_last_seen = time.time()
+
+    now = time.time()
+    with get_db() as conn:
+        # A worker that died mid-scan leaves its job "running" forever;
+        # put it back in the queue.
+        conn.execute(
+            "UPDATE process_jobs SET status = 'queued', label = 'Waiting', updated_at = ? "
+            "WHERE status = 'running' AND updated_at < ?",
+            (now, now - STALE_RUNNING_SECONDS),
+        )
+        row = conn.execute(
+            "SELECT item_id, name FROM process_jobs WHERE status = 'queued' "
+            "ORDER BY created_at LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return "", 204
+        conn.execute(
+            "UPDATE process_jobs SET status = 'running', percent = 0, label = 'Starting', "
+            "error = NULL, updated_at = ? WHERE item_id = ?",
+            (now, row["item_id"]),
+        )
+        conn.commit()
+    return jsonify({"item_id": row["item_id"], "name": row["name"]})
+
+
+@app.route("/api/process/<item_id>", methods=["GET"])
+def process_status(item_id):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM process_jobs WHERE item_id = ?", (item_id,)).fetchone()
+    return jsonify(_job_json(row))
+
+
+@app.route("/api/process/<item_id>", methods=["POST"])
+def process_queue(item_id):
+    body = request.json or {}
+    now = time.time()
+    with get_db() as conn:
+        row = conn.execute("SELECT status FROM process_jobs WHERE item_id = ?", (item_id,)).fetchone()
+        if row is not None and row["status"] in ("queued", "running"):
+            return jsonify({"status": row["status"]})
+        conn.execute(
+            "INSERT INTO process_jobs (item_id, name, status, percent, label, error, found, created_at, updated_at) "
+            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET name = excluded.name, status = 'queued', percent = 0, "
+            "label = 'Waiting for your Mac', error = NULL, found = NULL, created_at = excluded.created_at, "
+            "updated_at = excluded.updated_at",
+            (item_id, body.get("name"), now, now),
+        )
+        conn.commit()
+    return jsonify({"status": "queued"}), 202
+
+
+@app.route("/api/process/<item_id>", methods=["DELETE"])
+def process_cancel(item_id):
+    """Takes a movie back out of the queue (a running scan stops at its next report)."""
+    with get_db() as conn:
+        conn.execute("DELETE FROM process_jobs WHERE item_id = ?", (item_id,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/process/<item_id>/progress", methods=["POST"])
+def process_progress(item_id):
+    body = request.json or {}
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE process_jobs SET percent = ?, label = ?, updated_at = ? "
+            "WHERE item_id = ? AND status = 'running'",
+            (int(body.get("percent", 0)), body.get("label", ""), time.time(), item_id),
+        )
+        conn.commit()
+    # 410 tells the worker the job was cancelled out from under it.
+    return ("", 200) if cur.rowcount else ("", 410)
+
+
+@app.route("/api/process/<item_id>/fail", methods=["POST"])
+def process_fail(item_id):
+    body = request.json or {}
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE process_jobs SET status = 'error', error = ?, label = 'Failed', updated_at = ? WHERE item_id = ?",
+            (str(body.get("error", "unknown error"))[:500], time.time(), item_id),
+        )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/process/<item_id>/complete", methods=["POST"])
+def process_complete(item_id):
+    """
+    Receives the detections: [{start, end, word}] in seconds, already padded by
+    the worker. Replaces any previous automatic mutes for this movie, and
+    skips any detection that overlaps something already marked by hand.
+    """
+    body = request.json or {}
+    detections = body.get("detections", [])
+
+    with get_db() as conn:
+        conn.execute("DELETE FROM segments WHERE item_id = ? AND source = 'auto'", (item_id,))
+        manual = conn.execute(
+            "SELECT start_ticks, end_ticks FROM segments WHERE item_id = ?", (item_id,)
+        ).fetchall()
+
+        added = 0
+        for d in detections:
+            start = int(round(float(d["start"]) * 10)) * 1_000_000
+            end = int(round(float(d["end"]) * 10)) * 1_000_000
+            if end <= start:
+                continue
+            if any(start < m["end_ticks"] + 5_000_000 and end > m["start_ticks"] - 5_000_000 for m in manual):
+                continue
+            conn.execute(
+                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note) "
+                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?)",
+                (str(uuid.uuid4()), item_id, start, end, str(d.get("word", ""))[:60]),
+            )
+            added += 1
+
+        conn.execute(
+            "UPDATE process_jobs SET status = 'done', percent = 100, label = 'Done', found = ?, updated_at = ? "
+            "WHERE item_id = ?",
+            (added, time.time(), item_id),
+        )
+        conn.commit()
+    return jsonify({"added": added})
+
+
+@app.route("/api/process/<item_id>/audio", methods=["GET"])
+def process_audio(item_id):
+    """
+    Streams the movie's audio for transcription: 16 kHz mono WAV.
+
+    Surround sources use the centre channel alone. Dialogue is mixed almost
+    entirely into it, so music and effects drop out — on Ant-Man this found
+    the same words as the full mix plus three the mix missed.
+    """
+    try:
+        local_path, _ = jellyfin_item_info(item_id)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not os.path.exists(local_path):
+        return jsonify({"error": "source not found"}), 404
+
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "stream=channels", "-of", "csv=p=0", local_path],
+        capture_output=True, text=True, timeout=60,
+    )
+    try:
+        channels = int(probe.stdout.strip().split(",")[0])
+    except ValueError:
+        channels = 2
+    audio_filter = "pan=mono|c0=FC" if channels >= 6 else "pan=mono|c0=0.5*c0+0.5*c1" if channels == 2 else "anull"
+
+    proc = subprocess.Popen(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", local_path, "-map", "0:a:0",
+         "-af", audio_filter, "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    def generate():
+        try:
+            while True:
+                chunk = proc.stdout.read(1 << 20)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+    return Response(generate(), mimetype="audio/wav", headers={"X-Audio-Channels": str(channels)})
 
 
 @app.route("/api/segments-summary", methods=["GET"])

@@ -1,0 +1,33 @@
+# Words the scan mutes. One pattern per line (regular expressions, matched
+# against a whole word, ignoring capitals and punctuation). Lines starting
+# with # are ignored. Edit freely — the worker re-reads this file for every
+# movie, no restart needed.
+#
+# Left out on purpose (add them back if you want them): god, jesus, christ,
+# oh my god, crap, suck, idiot, stupid.
+
+# strong
+f+u+c+k\w*
+motherf\w*
+sh[i1]+t\w*
+bullsh\w*
+bitch\w*
+bastard\w*
+cunt\w*
+twat\w*
+whore\w*
+slut\w*
+douche\w*
+n[i1]gg(er|ers|a|as)
+pussy|pussies
+cock|cocks|cocksucker\w*
+dick|dicks|dickhead\w*
+tits?
+boob|boobs
+
+# mild (these were muted by hand on Ant-Man, so included)
+damn\w*
+goddam\w*
+hell|hell's
+(bad|jack|dumb|smart|kick|hard|fat)?ass(es|hole|holes|hat|hats|y)?
+piss\w*

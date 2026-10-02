@@ -1,0 +1,3 @@
+.venv/
+worker.log
+__pycache__/
