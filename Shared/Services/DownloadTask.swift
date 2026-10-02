@@ -68,7 +68,28 @@ class DownloadTask: NSObject, ObservableObject {
     @Published
     var state: State = .ready
 
+    /// Live transfer numbers for the media file itself, for the Downloads
+    /// tab. `state` only carries a fraction; these give the byte counts and
+    /// speed. Only updated while the media is transferring, not for the
+    /// small poster/backdrop images fetched afterwards.
+    @Published
+    private(set) var bytesDownloaded: Int64 = 0
+    @Published
+    private(set) var totalBytes: Int64 = 0
+    @Published
+    private(set) var bytesPerSecond: Double = 0
+
+    /// True while the ClearFin server is still building the filtered copy,
+    /// before any bytes start moving.
+    @Published
+    private(set) var isPreparing = false
+
     private var downloadTask: Task<Void, Never>?
+
+    private var isTransferringMedia = false
+    private var lastPublishDate = Date.distantPast
+    private var speedSampleDate = Date()
+    private var speedSampleBytes: Int64 = 0
 
     /// What actually ended up on disk. May differ from the requested
     /// choice: asking for `.filtered` on an item with nothing flagged
@@ -96,6 +117,15 @@ class DownloadTask: NSObject, ObservableObject {
 
     func download(filterChoice: FilterChoice = .original) {
 
+        // Show as started right away; otherwise the UI sits on `.ready`
+        // (and offers the Download button again) for the whole time the
+        // server spends preparing a filtered copy.
+        state = .downloading(0)
+        bytesDownloaded = 0
+        totalBytes = 0
+        bytesPerSecond = 0
+        isPreparing = filterChoice == .filtered
+
         let task = Task {
 
             deleteRootFolder()
@@ -105,9 +135,7 @@ class DownloadTask: NSObject, ObservableObject {
                 try await downloadMedia(filterChoice: filterChoice)
             } catch {
                 await MainActor.run {
-                    self.state = .error(error)
-
-                    Container.shared.downloadManager.reset()
+                    self.fail(with: error)
                 }
                 return
             }
@@ -123,6 +151,20 @@ class DownloadTask: NSObject, ObservableObject {
         }
 
         self.downloadTask = task
+    }
+
+    // DECISION (2026-10): a failed download used to reset the *entire*
+    // shared DownloadManager so Retry would be allowed again. With several
+    // downloads running at once that wiped every other one from the list.
+    // Now only this task is affected (`DownloadManager.download` lets a
+    // failed task be restarted), and a user-initiated cancel isn't shown as
+    // an error at all.
+    private func fail(with error: Error) {
+        if case .cancelled = state {
+            return
+        }
+        state = .error(error)
+        isPreparing = false
     }
 
     func cancel() {
@@ -142,6 +184,14 @@ class DownloadTask: NSObject, ObservableObject {
     }
 
     private func downloadMedia(filterChoice: FilterChoice) async throws {
+
+        isTransferringMedia = true
+        speedSampleDate = Date()
+        speedSampleBytes = 0
+        defer {
+            isTransferringMedia = false
+            DispatchQueue.main.async { self.isPreparing = false }
+        }
 
         guard let userSession else { throw UserSessionError.missingCurrentSession }
         guard let downloadFolder = item.downloadFolder, let itemID = item.id else { return }
@@ -398,9 +448,33 @@ extension DownloadTask: URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        guard isTransferringMedia, totalBytesExpectedToWrite > 0 else { return }
+
+        let now = Date()
+
+        // Delegate callbacks can arrive hundreds of times a second; the UI
+        // doesn't need more than a few updates a second.
+        let isFinished = totalBytesWritten >= totalBytesExpectedToWrite
+        guard isFinished || now.timeIntervalSince(lastPublishDate) >= 0.15 else { return }
+        lastPublishDate = now
+
+        // Speed over a half-second window, smoothed so the number doesn't jitter.
+        var speed = bytesPerSecond
+        let window = now.timeIntervalSince(speedSampleDate)
+        if window >= 0.5 {
+            let instant = Double(totalBytesWritten - speedSampleBytes) / window
+            speed = speed == 0 ? instant : speed * 0.6 + instant * 0.4
+            speedSampleDate = now
+            speedSampleBytes = totalBytesWritten
+        }
+
         let progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
 
         DispatchQueue.main.async {
+            self.isPreparing = false
+            self.bytesDownloaded = totalBytesWritten
+            self.totalBytes = totalBytesExpectedToWrite
+            self.bytesPerSecond = speed
             self.state = .downloading(progress)
         }
     }
@@ -411,9 +485,7 @@ extension DownloadTask: URLSessionDownloadDelegate {
         guard let error else { return }
 
         DispatchQueue.main.async {
-            self.state = .error(error)
-
-            Container.shared.downloadManager.reset()
+            self.fail(with: error)
         }
     }
 
@@ -421,9 +493,7 @@ extension DownloadTask: URLSessionDownloadDelegate {
         guard let error else { return }
 
         DispatchQueue.main.async {
-            self.state = .error(error)
-
-            Container.shared.downloadManager.reset()
+            self.fail(with: error)
         }
     }
 }

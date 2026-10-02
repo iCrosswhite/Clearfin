@@ -36,6 +36,15 @@ class DownloadManager: ObservableObject {
     }
 
     func download(task: DownloadTask, filterChoice: DownloadTask.FilterChoice = .original) {
+        // A failed or cancelled attempt doesn't block a retry.
+        downloads.removeAll { existing in
+            guard existing.item == task.item else { return false }
+            switch existing.state {
+            case .error, .cancelled, .ready: return true
+            default: return false
+            }
+        }
+
         guard !downloads.contains(where: { $0.item == task.item }) else { return }
 
         downloads.append(task)

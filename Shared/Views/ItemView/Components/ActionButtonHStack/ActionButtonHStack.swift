@@ -7,6 +7,7 @@
 //
 
 import FactoryKit
+import JellyfinAPI
 import SwiftUI
 
 extension ItemView {
@@ -169,12 +170,13 @@ extension ItemView {
                         let task = downloadManager.task(for: provider.item) ?? DownloadTask(item: provider.item)
                         router.route(to: .downloadTask(downloadTask: task))
                     } label: {
-                        materialLabel(
-                            L10n.download,
-                            systemImage: "arrow.down.circle",
-                            tint: .primary,
-                            isFocused: focusedAction == .download
-                        )
+                        Label {
+                            Text(L10n.download)
+                        } icon: {
+                            DownloadStatusIcon(item: provider.item)
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .focused($focusedAction, equals: .download)
                 }
@@ -223,3 +225,40 @@ extension ItemView {
         }
     }
 }
+
+#if os(iOS)
+/// The download button's icon: a plain arrow normally, a pie that fills as
+/// the movie downloads, and a checkmark once it's on the device.
+private struct DownloadStatusIcon: View {
+
+    @InjectedObject(\.downloadManager)
+    private var downloadManager
+
+    let item: BaseItemDto
+
+    var body: some View {
+        if let task = downloadManager.task(for: item) {
+            TaskIcon(task: task)
+        } else {
+            Image(systemName: "arrow.down.circle")
+        }
+    }
+
+    private struct TaskIcon: View {
+
+        @ObservedObject
+        var task: DownloadTask
+
+        var body: some View {
+            switch task.state {
+            case let .downloading(progress):
+                DownloadPieView(progress: progress)
+            case .complete:
+                Image(systemName: "checkmark.circle.fill")
+            default:
+                Image(systemName: "arrow.down.circle")
+            }
+        }
+    }
+}
+#endif
