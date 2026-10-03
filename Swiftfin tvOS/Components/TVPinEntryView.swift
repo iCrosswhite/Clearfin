@@ -104,6 +104,10 @@ struct TVPinEntryView: View {
             }
         }
         .padding(60)
+        // A full-screen cover is see-through on tvOS unless told otherwise;
+        // without this the profile picker showed through behind the PIN.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
         .onAppear { focus = .key("5") }
     }
 
