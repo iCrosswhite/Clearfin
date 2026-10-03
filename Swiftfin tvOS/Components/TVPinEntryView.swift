@@ -68,7 +68,7 @@ struct TVPinEntryView: View {
 
                 // Receives typing (and brings the keyboard up). Invisible: the
                 // dots above are the only thing this screen draws.
-                PinTextField(text: $pin)
+                PinTextField(text: $pin, onReturn: submitFromKeyboard)
                     .frame(width: 60, height: 60)
                     .opacity(0.02)
                     .allowsHitTesting(false)
@@ -111,6 +111,16 @@ struct TVPinEntryView: View {
         .onAppear { focus = .key("5") }
     }
 
+    /// Confirming on the keyboard (its Done/return) is the same as pressing
+    /// Done here — the PIN is already complete, so don't make the user find
+    /// the button on a second screen. Dismissing the keyboard with Menu does
+    /// not come through here, and leaves the number pad for a second try.
+    private func submitFromKeyboard() {
+        if !pin.isEmpty {
+            onDone()
+        }
+    }
+
     private func press(_ key: String) {
         if key == "⌫" {
             if !pin.isEmpty {
@@ -128,6 +138,7 @@ private struct PinTextField: UIViewRepresentable {
 
     @Binding
     var text: String
+    let onReturn: () -> Void
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
@@ -152,16 +163,24 @@ private struct PinTextField: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
+        Coordinator(text: $text, onReturn: onReturn)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
 
         @Binding
         var text: String
+        let onReturn: () -> Void
 
-        init(text: Binding<String>) {
+        init(text: Binding<String>, onReturn: @escaping () -> Void) {
             _text = text
+            self.onReturn = onReturn
+        }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            field.resignFirstResponder()
+            DispatchQueue.main.async { self.onReturn() }
+            return true
         }
 
         @objc
