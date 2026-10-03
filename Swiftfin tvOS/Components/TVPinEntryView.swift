@@ -37,6 +37,13 @@ struct TVPinEntryView: View {
     @FocusState
     private var focus: Focus?
 
+    /// The number pad stays out of sight while the keyboard is the way in
+    /// (before it appears, and while a confirmed PIN is being submitted), so
+    /// it doesn't flash up between the two. It shows if the keyboard is
+    /// dismissed with Menu, or never appears.
+    @State
+    private var showPad = false
+
     private let rows = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["⌫", "0", ""]]
 
     private var dotCount: Int {
@@ -68,13 +75,52 @@ struct TVPinEntryView: View {
 
                 // Receives typing (and brings the keyboard up). Invisible: the
                 // dots above are the only thing this screen draws.
-                PinTextField(text: $pin, onReturn: submitFromKeyboard)
-                    .frame(width: 60, height: 60)
-                    .opacity(0.02)
-                    .allowsHitTesting(false)
+                PinTextField(
+                    text: $pin,
+                    onBegan: {
+                        keyboardShown = true
+                        showPad = false
+                    },
+                    onDismissed: { showPad = true },
+                    onReturn: submitFromKeyboard
+                )
+                .frame(width: 60, height: 60)
+                .opacity(0.02)
+                .allowsHitTesting(false)
             }
             .frame(height: 70)
 
+            if showPad {
+                pad
+            } else {
+                // Same space, so nothing jumps when the pad appears.
+                Color.clear.frame(height: 4 * 70 + 3 * 14 + 36 + 80)
+            }
+        }
+        .padding(60)
+        // A full-screen cover is see-through on tvOS unless told otherwise;
+        // without this the profile picker showed through behind the PIN.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .task {
+            // If the keyboard hasn't come up shortly, don't leave a blank screen.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !keyboardShown {
+                showPad = true
+            }
+        }
+        .onChange(of: showPad) { _, shown in
+            if shown {
+                focus = .key("5")
+            }
+        }
+    }
+
+    @State
+    private var keyboardShown = false
+
+    private var pad: some View {
+        VStack(spacing: 36) {
             VStack(spacing: 14) {
                 ForEach(rows, id: \.self) { row in
                     HStack(spacing: 14) {
@@ -103,12 +149,6 @@ struct TVPinEntryView: View {
                     .focused($focus, equals: .done)
             }
         }
-        .padding(60)
-        // A full-screen cover is see-through on tvOS unless told otherwise;
-        // without this the profile picker showed through behind the PIN.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
-        .onAppear { focus = .key("5") }
     }
 
     /// Confirming on the keyboard (its Done/return) is the same as pressing
@@ -116,7 +156,9 @@ struct TVPinEntryView: View {
     /// the button on a second screen. Dismissing the keyboard with Menu does
     /// not come through here, and leaves the number pad for a second try.
     private func submitFromKeyboard() {
-        if !pin.isEmpty {
+        if pin.isEmpty {
+            showPad = true
+        } else {
             onDone()
         }
     }
@@ -138,6 +180,8 @@ private struct PinTextField: UIViewRepresentable {
 
     @Binding
     var text: String
+    let onBegan: () -> Void
+    let onDismissed: () -> Void
     let onReturn: () -> Void
 
     func makeUIView(context: Context) -> UITextField {
@@ -149,7 +193,7 @@ private struct PinTextField: UIViewRepresentable {
         field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
 
         // The view has to be in a window before it can take first responder.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             field.becomeFirstResponder()
         }
         return field
@@ -163,21 +207,41 @@ private struct PinTextField: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, onReturn: onReturn)
+        Coordinator(text: $text, onBegan: onBegan, onDismissed: onDismissed, onReturn: onReturn)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
 
         @Binding
         var text: String
+        let onBegan: () -> Void
+        let onDismissed: () -> Void
         let onReturn: () -> Void
 
-        init(text: Binding<String>, onReturn: @escaping () -> Void) {
+        /// Set when the keyboard was closed by confirming, so closing it
+        /// doesn't also reveal the number pad for an instant.
+        private var isReturning = false
+
+        init(text: Binding<String>, onBegan: @escaping () -> Void, onDismissed: @escaping () -> Void, onReturn: @escaping () -> Void) {
             _text = text
+            self.onBegan = onBegan
+            self.onDismissed = onDismissed
             self.onReturn = onReturn
         }
 
+        func textFieldDidBeginEditing(_ field: UITextField) {
+            isReturning = false
+            onBegan()
+        }
+
+        func textFieldDidEndEditing(_ field: UITextField) {
+            if !isReturning {
+                onDismissed()
+            }
+        }
+
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            isReturning = true
             field.resignFirstResponder()
             DispatchQueue.main.async { self.onReturn() }
             return true
