@@ -174,6 +174,48 @@
             margin-bottom: 10px;
         }
 
+        /* ── Live preview + timeline ── */
+        #preview-bar { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+        #preview-bar label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+        #preview-bar input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+        #preview-state { font-size: 0.78rem; color: var(--text-secondary); }
+        #preview-state.live { color: #8fb4d9; }
+        #built-btn {
+            margin-left: auto; background: none; border: 1px solid var(--border); color: var(--text-secondary);
+            border-radius: 999px; padding: 5px 12px; font-size: 0.78rem; font-weight: 600; font-family: inherit; cursor: pointer;
+        }
+        #built-btn:hover { color: var(--text); border-color: var(--text-secondary); }
+        #timeline {
+            position: relative; height: 16px; margin-top: 10px; background: var(--surface);
+            border-radius: 5px; cursor: pointer; overflow: hidden;
+        }
+        #timeline .mark { position: absolute; top: 2px; bottom: 2px; min-width: 2px; border-radius: 2px; }
+        #timeline .mark.mute { background: var(--mute); }
+        #timeline .mark.skip { background: var(--skip); }
+        #timeline .mark.off { background: transparent; border: 1px dashed var(--text-secondary); opacity: 0.7; }
+        #timeline #playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: 0.85; pointer-events: none; }
+        #timeline-legend { display: flex; gap: 14px; margin-top: 6px; font-size: 0.7rem; color: var(--text-secondary); }
+        #timeline-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+        /* ── Filtered copy ── */
+        #copy-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-bottom: 26px; }
+        #copy-row { display: flex; align-items: center; gap: 14px; }
+        #copy-btn {
+            flex: none; background: var(--accent); color: #fff; border: none; border-radius: 8px;
+            padding: 10px 18px; font-size: 0.9rem; font-weight: 700; font-family: inherit; cursor: pointer; transition: background 0.15s;
+        }
+        #copy-btn:hover:not(:disabled) { background: var(--accent-hover); }
+        #copy-btn:disabled { opacity: 0.5; cursor: default; }
+        #copy-text { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.4; }
+        #copy-text .pill { display: inline-block; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.6px; padding: 2px 8px; border-radius: 999px; margin-right: 8px; }
+        #copy-text .pill.ready { background: rgba(74,222,128,0.16); color: var(--skip); }
+        #copy-text .pill.outdated { background: rgba(251,146,60,0.16); color: var(--mute); }
+        #copy-text .pill.none, #copy-text .pill.no_edits { background: rgba(255,255,255,0.08); color: var(--text-secondary); }
+        #copy-text .pill.building, #copy-text .pill.queued { background: rgba(62,107,150,0.3); color: #8fb4d9; }
+        #copy-text .pill.error { background: rgba(248,113,113,0.16); color: var(--danger); }
+        #copy-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
+        #copy-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
+
         /* ── Automatic scan ── */
         #process-panel {
             background: var(--surface);
@@ -503,6 +545,17 @@
     <p class="section-label">Review</p>
     <div id="player-wrap">
         <video id="player" controls preload="metadata" playsinline></video>
+        <div id="preview-bar">
+            <label><input type="checkbox" id="preview-toggle" checked onchange="setPreview(this.checked)"> Preview as edited</label>
+            <span id="preview-state" class="live">Mutes are silenced and skips are jumped over while you watch here, just as the TV will play it.</span>
+            <button id="built-btn" onclick="toggleBuiltCopy()" style="display:none">Play the built copy</button>
+        </div>
+        <div id="timeline" title="Click to jump"><div id="playhead" style="left:0"></div></div>
+        <div id="timeline-legend">
+            <span><i style="background:var(--mute)"></i>mute</span>
+            <span><i style="background:var(--skip)"></i>skip</span>
+            <span><i style="border:1px dashed var(--text-secondary)"></i>switched off</span>
+        </div>
         <div id="capture-row">
             <button class="capture-btn" id="begin-btn" onclick="beginEdit()">
                 Begin Edit <kbd>I</kbd>
@@ -528,6 +581,15 @@
             <strong>End Edit</strong> where it should stop. It saves using the
             Skip/Mute setting below, then you can click the segment to fine-tune it.
         </p>
+    </div>
+
+    <p class="section-label">Filtered copy</p>
+    <div id="copy-panel">
+        <div id="copy-row">
+            <button id="copy-btn" onclick="buildCopy()">Build now</button>
+            <span id="copy-text">Checking…</span>
+        </div>
+        <div id="copy-bar"><div></div></div>
     </div>
 
     <p class="section-label">Automatic scan</p>
@@ -812,6 +874,8 @@
         // browser keeps streaming the file in the background.
         clearTimeout(previewPollTimer);
         clearTimeout(processPollTimer);
+        clearTimeout(copyPollTimer);
+        builtMode = false;
         player.pause();
         player.removeAttribute('src');
         player.load();
@@ -840,6 +904,9 @@
 
     function renderSegments(segs) {
         const el = document.getElementById('segments-list');
+        updatePreviewSegments(segs);
+        drawTimeline(segs);
+        refreshCopy();
         if (!segs.length) {
             el.innerHTML = '<p class="empty">No segments yet. Add one below.</p>';
             return;
@@ -904,6 +971,7 @@
                 if (!res.ok) { toast('Could not save that change'); box.checked = !enabled; return; }
                 const row = box.closest('.segment-row');
                 row.classList.toggle('off', !enabled);
+                loadSegments();
                 row.querySelector('.switch-label').textContent = enabled ? 'CENSORED' : 'LEFT IN';
                 toast(enabled ? 'Will be censored' : 'Will be left in');
             });
@@ -1311,6 +1379,198 @@
                 break;
         }
     });
+
+    /* ── Live preview ──
+       Plays the movie here the way the TV will: mutes are silenced and skips
+       are jumped over, using the same padding the server uses when it builds
+       the real file (0.25 s around each mute, 1 s around each skip). Only
+       switched-on segments take part, matching what the apps are sent. The
+       built file is cut on the nearest keyframe, so a skip in the real copy
+       can differ from this by a fraction of a second. */
+    const PREVIEW_MUTE_PAD = 0.25;
+    const PREVIEW_CUT_PAD = 1.0;
+    let previewOn = true;
+    let previewSegs = [];
+    let audioGain = null;
+    let builtMode = false;
+    let lastBuiltUrl = null;
+
+    function setupAudioGraph() {
+        // A gain node leaves the video's own volume and mute buttons alone.
+        if (audioGain) return;
+        try {
+            const player = document.getElementById('player');
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const source = ctx.createMediaElementSource(player);
+            audioGain = ctx.createGain();
+            source.connect(audioGain).connect(ctx.destination);
+            audioGain.ctx = ctx;
+            player.addEventListener('play', () => ctx.state === 'suspended' && ctx.resume());
+        } catch (_) { audioGain = null; }
+    }
+
+    function setPreview(on) {
+        previewOn = on;
+        const state = document.getElementById('preview-state');
+        state.classList.toggle('live', on && !builtMode);
+        state.textContent = builtMode
+            ? 'Playing the built file — this is exactly what the TV gets.'
+            : on
+                ? 'Mutes are silenced and skips are jumped over while you watch here, just as the TV will play it.'
+                : 'Playing the original, with no edits applied.';
+        if (!on) applyMute(false);
+    }
+
+    function applyMute(mute) {
+        if (audioGain) audioGain.gain.value = mute ? 0 : 1;
+    }
+
+    function previewTick() {
+        const player = document.getElementById('player');
+        if (currentItem) {
+            const t = player.currentTime;
+            const dur = player.duration || (currentItem.runtimeTicks / 1e7);
+            const ph = document.getElementById('playhead');
+            if (ph && dur) ph.style.left = Math.min(100, (t / dur) * 100) + '%';
+
+            if (previewOn && !builtMode && previewSegs.length) {
+                let mute = false;
+                for (const s of previewSegs) {
+                    if (s.mute) {
+                        if (t >= s.a - PREVIEW_MUTE_PAD && t <= s.b + PREVIEW_MUTE_PAD) mute = true;
+                    } else if (t >= s.a - PREVIEW_CUT_PAD && t < s.b + PREVIEW_CUT_PAD) {
+                        player.currentTime = s.b + PREVIEW_CUT_PAD;
+                        break;
+                    }
+                }
+                applyMute(mute);
+            } else {
+                applyMute(false);
+            }
+        }
+        requestAnimationFrame(previewTick);
+    }
+    requestAnimationFrame(previewTick);
+
+    function updatePreviewSegments(segs) {
+        previewSegs = segs
+            .filter(s => s.Enabled !== false)
+            .map(s => ({ a: s.StartTicks / 1e7, b: s.EndTicks / 1e7, mute: s.Type === 'Commercial' }));
+        setupAudioGraph();
+    }
+
+    function drawTimeline(segs) {
+        const tl = document.getElementById('timeline');
+        const dur = (currentItem && currentItem.runtimeTicks / 1e7) || document.getElementById('player').duration;
+        tl.querySelectorAll('.mark').forEach(n => n.remove());
+        if (!dur) return;
+        segs.forEach(s => {
+            const a = s.StartTicks / 1e7, b = s.EndTicks / 1e7;
+            const el = document.createElement('div');
+            const off = s.Enabled === false;
+            el.className = 'mark ' + (off ? 'off' : (s.Type === 'Commercial' ? 'mute' : 'skip'));
+            el.style.left = (a / dur * 100) + '%';
+            el.style.width = Math.max(0.15, (b - a) / dur * 100) + '%';
+            tl.appendChild(el);
+        });
+    }
+
+    document.getElementById('timeline').addEventListener('click', event => {
+        const player = document.getElementById('player');
+        const dur = player.duration || (currentItem && currentItem.runtimeTicks / 1e7);
+        if (!dur) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        player.currentTime = ((event.clientX - rect.left) / rect.width) * dur;
+    });
+
+    /* ── The built copy ── */
+    function toggleBuiltCopy() {
+        const player = document.getElementById('player');
+        const btn = document.getElementById('built-btn');
+        if (!builtMode) {
+            if (!lastBuiltUrl) return;
+            const at = player.currentTime;
+            builtMode = true;
+            player.src = lastBuiltUrl;
+            player.load();
+            player.addEventListener('loadedmetadata', () => { player.currentTime = at; }, { once: true });
+            btn.textContent = 'Back to the review player';
+        } else {
+            const at = player.currentTime;
+            builtMode = false;
+            player.src = `/api/stream/${currentItem.id}?t=${Date.now()}`;
+            player.load();
+            player.addEventListener('loadedmetadata', () => { player.currentTime = at; }, { once: true });
+            btn.textContent = 'Play the built copy';
+        }
+        setPreview(previewOn);
+    }
+
+    /* ── Filtered copy panel ──
+       Tells you whether the Apple TV and iPhone will start right away (a copy
+       matching the current edits is already built), and lets you build it
+       ahead of time instead of making someone wait. */
+    let copyPollTimer = null;
+
+    function fmtBuilt(ts) {
+        return new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    }
+
+    function setCopyUI(st) {
+        const btn = document.getElementById('copy-btn');
+        const text = document.getElementById('copy-text');
+        const bar = document.getElementById('copy-bar');
+        const fill = bar.firstElementChild;
+        const pill = (cls, label) => `<span class="pill ${cls}">${label}</span>`;
+        const active = st.state === 'building' || st.state === 'queued';
+        bar.style.display = active ? 'block' : 'none';
+        btn.disabled = active || st.state === 'ready' || st.state === 'no_edits';
+        btn.textContent = st.state === 'outdated' ? 'Rebuild' : 'Build now';
+
+        const builtBtn = document.getElementById('built-btn');
+        builtBtn.style.display = st.state === 'ready' ? 'inline-block' : 'none';
+        lastBuiltUrl = st.state === 'ready' ? st.url : null;
+        if (st.state !== 'ready' && builtMode) toggleBuiltCopy();
+
+        const keep = ' Unused copies are cleared automatically after 48 hours.';
+        if (st.state === 'ready') {
+            text.innerHTML = pill('ready', 'READY') + `The TV and iPhone will start right away. Built ${fmtBuilt(st.built_at)} · ${(st.size / 1e9).toFixed(1)} GB.` + keep;
+        } else if (st.state === 'outdated') {
+            text.innerHTML = pill('outdated', 'OUT OF DATE') + 'You’ve changed the edits since this was built. Rebuild so the TV starts right away (takes about 12 minutes).';
+        } else if (st.state === 'none') {
+            text.innerHTML = pill('none', 'NOT BUILT') + 'Nothing built yet. Build it now, or the first person to play it filtered waits about 12 minutes.' + keep;
+        } else if (st.state === 'no_edits') {
+            text.innerHTML = pill('no_edits', 'NO ACTIVE EDITS') + 'Nothing is switched on for this movie, so it plays as-is.';
+        } else if (st.state === 'queued') {
+            fill.style.width = '0%';
+            text.innerHTML = pill('queued', 'WAITING') + 'In line to be built (one movie is built at a time).';
+        } else if (st.state === 'building') {
+            fill.style.width = (st.percent || 0) + '%';
+            text.innerHTML = pill('building', 'BUILDING') + `${esc(st.label || 'Working')} — ${st.percent || 0}%`;
+        } else if (st.state === 'error') {
+            text.innerHTML = pill('error', 'FAILED') + esc(st.error || 'The build failed.');
+        }
+    }
+
+    async function refreshCopy() {
+        clearTimeout(copyPollTimer);
+        if (!currentItem) return;
+        const id = currentItem.id;
+        let st;
+        try { st = await (await fetch(`/api/filtered-status/${id}`)).json(); }
+        catch { copyPollTimer = setTimeout(refreshCopy, 5000); return; }
+        if (!currentItem || currentItem.id !== id) return;
+        setCopyUI(st);
+        if (st.state === 'building' || st.state === 'queued') copyPollTimer = setTimeout(refreshCopy, 3000);
+    }
+
+    async function buildCopy() {
+        if (!currentItem) return;
+        document.getElementById('copy-btn').disabled = true;
+        try { await fetch(`/api/build/${currentItem.id}`, { method: 'POST' }); }
+        catch { toast('Could not reach the Clearfin server'); }
+        refreshCopy();
+    }
 
     /* ── Automatic scan ──
        Queues the movie for the Mac worker and polls until it finishes. The

@@ -40,6 +40,8 @@ struct WithUserAuthentication<Content: View>: View {
     private var pinContinuation: CheckedContinuation<String, Error>? = nil
     @State
     private var reason: String? = nil
+    @State
+    private var hasResumedPin = false
 
     private let content: Content
 
@@ -47,7 +49,16 @@ struct WithUserAuthentication<Content: View>: View {
         self.content = content()
     }
 
+    private func resumePin(_ result: Result<String, Error>) {
+        guard !hasResumedPin, let continuation = pinContinuation else { return }
+        hasResumedPin = true
+        pinContinuation = nil
+        isPresentingLocalPin = false
+        continuation.resume(with: result)
+    }
+
     private func handlePinAuthentication() async throws -> String {
+        hasResumedPin = false
         isPresentingLocalPin = true
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -89,7 +100,28 @@ struct WithUserAuthentication<Content: View>: View {
                 \.localUserAuthenticationAction,
                 .init(action: handleAuthentication)
             )
-            .alert(
+        #if os(tvOS)
+            // DECISION (2026-10): on Apple TV the PIN is its own full-screen
+            // view, not an alert containing a password field. Typing a PIN
+            // from the iPhone Remote app into that password field made the
+            // dots vanish — the field is Apple's, so what it drew (and what
+            // the phone's keyboard mirrored) was outside our control. This
+            // screen draws its own dots from the typed digits, so they always
+            // match, and also has an on-screen number pad for the Siri Remote.
+            .fullScreenCover(isPresented: $isPresentingLocalPin) {
+                    TVPinEntryView(
+                        reason: reason,
+                        pin: $pin,
+                        onDone: { resumePin(.success(pin)) },
+                        onCancel: { resumePin(.failure(CancellationError())) }
+                    )
+                    .onDisappear {
+                        // Menu button / swipe-away dismisses without Done or Cancel.
+                        resumePin(.failure(CancellationError()))
+                    }
+                }
+        #else
+                .alert(
                 L10n.pin,
                 isPresented: $isPresentingLocalPin,
                 presenting: pinContinuation
@@ -141,11 +173,12 @@ struct WithUserAuthentication<Content: View>: View {
                     Text(reason)
                 }
             }
+        #endif
             .backport
-            .onChange(of: isPresentingLocalPin) { _, newValue in
-                guard !newValue else { return }
-                pinContinuation = nil
-                pin = ""
-            }
+                .onChange(of: isPresentingLocalPin) { _, newValue in
+                    guard !newValue else { return }
+                    pinContinuation = nil
+                    pin = ""
+                }
     }
 }

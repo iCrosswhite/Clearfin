@@ -1,5 +1,8 @@
+import collections
 import hashlib
 import os
+import queue
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -109,6 +112,14 @@ def init_db():
         if "confidence" not in cols:
             conn.execute("ALTER TABLE segments ADD COLUMN confidence REAL")
 
+        # When each filtered copy was last built, played or downloaded; drives
+        # the automatic cleanup (see run_cleanup).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS filtered_use (
+                filename  TEXT PRIMARY KEY,
+                last_used REAL NOT NULL
+            )
+        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS process_jobs (
                 item_id    TEXT PRIMARY KEY,
@@ -1167,6 +1178,7 @@ def prepare(item_id):
     except Exception as e:
         return jsonify({"filtered": False, "error": str(e)}), 200
 
+    touch_filtered(out_path.name)
     return jsonify({"filtered": True, "url": f"/api/filtered/{out_path.name}"})
 
 
@@ -1196,8 +1208,203 @@ def filtered(filename):
     path = FILTERED_DIR / filename
     if not path.exists():
         return "", 404
+    touch_filtered(filename)
     return send_file(str(path), mimetype="video/mp4", conditional=True)
 
 
+# ── Filtered copies: status, build on demand, automatic cleanup ──────────────
+#
+# A "filtered copy" is the edited movie file built from a movie's marks. The
+# marks themselves (segments) are never touched by anything in this section —
+# only the built files, which can always be rebuilt from the marks.
+
+FILTERED_NAME_RE = re.compile(r"^([0-9a-f]{32})-([0-9a-f]{16})\.mp4$")
+
+# A copy not played, downloaded or built for this long is deleted.
+UNUSED_LIMIT_SECONDS = 48 * 3600
+# An out-of-date copy (superseded by newer edits) is deleted once nobody has
+# touched it for this long, so one that is mid-play is never pulled away.
+STALE_GRACE_SECONDS = 2 * 3600
+CLEANUP_INTERVAL_SECONDS = 1800
+CLEANUP_LOG = Path("/data/cleanup.log")
+
+_use_written: dict[str, float] = {}
+_use_written_guard = threading.Lock()
+
+
+def touch_filtered(filename):
+    """Records that this copy was just built or used. Throttled: a playing
+    movie fetches hundreds of ranges a minute."""
+    now = time.time()
+    with _use_written_guard:
+        if now - _use_written.get(filename, 0) < 60:
+            return
+        _use_written[filename] = now
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO filtered_use (filename, last_used) VALUES (?, ?) "
+            "ON CONFLICT(filename) DO UPDATE SET last_used = excluded.last_used",
+            (filename, now),
+        )
+        conn.commit()
+
+
+def current_filtered_name(item_id):
+    """The filename a copy built from the movie's *current* edits would have."""
+    segments = get_item_segments(item_id)
+    if not segments:
+        return None
+    return f"{item_id}-{segments_cache_key(segments)}.mp4"
+
+
+_build_queue: "queue.Queue[str]" = queue.Queue()
+_build_queued: set[str] = set()
+_build_errors: dict[str, str] = {}
+_build_guard = threading.Lock()
+
+
+def _build_worker():
+    """Builds queued movies one at a time, so queuing several for movie night
+    doesn't have them all fighting over the Pi's processor and disk."""
+    while True:
+        item_id = _build_queue.get()
+        try:
+            segments = get_item_segments(item_id)
+            if segments:
+                local_path, duration = jellyfin_item_info(item_id)
+                out_path = build_filtered_file(item_id, local_path, duration, segments)
+                touch_filtered(out_path.name)
+            with _build_guard:
+                _build_errors.pop(item_id, None)
+        except Exception as exc:
+            print(f"[ClearFin] queued build failed for {item_id}: {exc}", flush=True)
+            with _build_guard:
+                _build_errors[item_id] = str(exc)[:300]
+        finally:
+            with _build_guard:
+                _build_queued.discard(item_id)
+
+
+@app.route("/api/filtered-status/<item_id>", methods=["GET"])
+def filtered_status(item_id):
+    """ready | outdated | none | building | queued | no_edits | error"""
+    name = current_filtered_name(item_id)
+    if name is None:
+        return jsonify({"state": "no_edits"})
+
+    progress = get_build_progress(item_id)
+    if progress is not None:
+        return jsonify({"state": "building", "percent": progress["percent"], "label": progress["label"]})
+    with _build_guard:
+        if item_id in _build_queued:
+            return jsonify({"state": "queued"})
+        error = _build_errors.get(item_id)
+
+    path = FILTERED_DIR / name
+    if path.exists():
+        st = path.stat()
+        return jsonify({"state": "ready", "url": f"/api/filtered/{name}", "size": st.st_size, "built_at": st.st_mtime})
+    if error:
+        return jsonify({"state": "error", "error": error})
+    others = [p for p in FILTERED_DIR.glob(f"{item_id}-*.mp4") if FILTERED_NAME_RE.match(p.name)]
+    return jsonify({"state": "outdated" if others else "none"})
+
+
+@app.route("/api/build/<item_id>", methods=["POST"])
+def build_now(item_id):
+    """Queues a filtered copy to be built now, ahead of anyone playing it."""
+    name = current_filtered_name(item_id)
+    if name is None:
+        return jsonify({"state": "no_edits"})
+    if (FILTERED_DIR / name).exists():
+        return jsonify({"state": "ready"})
+    with _build_guard:
+        if item_id in _build_queued or get_build_progress(item_id) is not None:
+            return jsonify({"state": "queued"})
+        _build_errors.pop(item_id, None)
+        _build_queued.add(item_id)
+    _build_queue.put(item_id)
+    return jsonify({"state": "queued"}), 202
+
+
+def plan_cleanup(now=None):
+    """Which filtered copies should be deleted right now, and why."""
+    now = now or time.time()
+    with get_db() as conn:
+        used = {r["filename"]: r["last_used"] for r in conn.execute("SELECT filename, last_used FROM filtered_use")}
+
+    by_item = collections.defaultdict(list)
+    for p in FILTERED_DIR.glob("*.mp4"):
+        m = FILTERED_NAME_RE.match(p.name)
+        if m:
+            by_item[m.group(1)].append(p)
+
+    doomed = []
+    for item_id, paths in by_item.items():
+        if get_build_progress(item_id) is not None:
+            continue   # never delete while this movie is being built
+        with _build_guard:
+            if item_id in _build_queued:
+                continue
+        current = current_filtered_name(item_id)
+        for p in paths:
+            try:
+                size = p.stat().st_size
+                idle = now - used.get(p.name, p.stat().st_mtime)
+            except OSError:
+                continue
+            if p.name != current:
+                if idle > STALE_GRACE_SECONDS:
+                    doomed.append((p, size, "out of date: newer edits exist" if current else "no active edits any more"))
+            elif idle > UNUSED_LIMIT_SECONDS:
+                doomed.append((p, size, f"not used for {int(idle // 3600)} hours"))
+    return doomed
+
+
+def run_cleanup(dry=False):
+    freed = 0
+    for p, size, reason in plan_cleanup():
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {'WOULD DELETE' if dry else 'deleted'} {p.name} ({size / 1e9:.1f} GB): {reason}"
+        print("[ClearFin] cleanup:", line, flush=True)
+        if dry:
+            continue
+        try:
+            p.unlink()
+            freed += size
+            with get_db() as conn:
+                conn.execute("DELETE FROM filtered_use WHERE filename = ?", (p.name,))
+                conn.commit()
+            with open(CLEANUP_LOG, "a") as f:
+                f.write(line + "\n")
+        except OSError as exc:
+            print(f"[ClearFin] cleanup could not delete {p.name}: {exc}", flush=True)
+    return freed
+
+
+@app.route("/api/cleanup", methods=["GET"])
+def cleanup_preview():
+    """What the automatic cleanup would delete right now. Deletes nothing."""
+    return jsonify([
+        {"file": p.name, "gigabytes": round(size / 1e9, 1), "reason": reason}
+        for p, size, reason in plan_cleanup()
+    ])
+
+
+def _cleanup_loop():
+    time.sleep(120)
+    while True:
+        try:
+            run_cleanup()
+        except Exception as exc:
+            print(f"[ClearFin] cleanup error: {exc}", flush=True)
+        time.sleep(CLEANUP_INTERVAL_SECONDS)
+
+
+def start_background_threads():
+    threading.Thread(target=_build_worker, daemon=True).start()
+    threading.Thread(target=_cleanup_loop, daemon=True).start()
+
+
 if __name__ == "__main__":
+    start_background_threads()
     app.run(host="0.0.0.0", port=8099)
