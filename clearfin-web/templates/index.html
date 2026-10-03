@@ -221,6 +221,25 @@
         #copy-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
         #copy-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
 
+        #audit-row { display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--card); }
+        #audit-head { display: flex; align-items: center; gap: 14px; }
+        #audit-btn {
+            flex: none; background: var(--card); color: var(--text); border: none; border-radius: 8px;
+            padding: 8px 16px; font-size: 0.85rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
+        #audit-btn:disabled { opacity: 0.5; cursor: default; }
+        #audit-text { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.4; }
+        #audit-text b { color: var(--text); }
+        #audit-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 10px; overflow: hidden; display: none; }
+        #audit-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
+        #audit-hits { margin-top: 10px; }
+        .audit-hit { font-size: 0.8rem; line-height: 1.45; padding: 8px 0; border-top: 1px solid var(--card); color: var(--text-secondary); }
+        .audit-hit .t { color: var(--text); font-weight: 700; margin-right: 8px; }
+        .audit-hit .k { font-size: 0.66rem; font-weight: 800; letter-spacing: 0.5px; padding: 1px 7px; border-radius: 999px; margin-right: 8px; }
+        .audit-hit .k.missed { background: rgba(248,113,113,0.16); color: var(--danger); }
+        .audit-hit .k.maybe, .audit-hit .k.left_in { background: rgba(255,255,255,0.08); color: var(--text-secondary); }
+        .audit-hit mark { background: rgba(248,113,113,0.25); color: var(--text); border-radius: 3px; padding: 0 2px; }
+
         /* ── Automatic scan ── */
         #process-panel {
             background: var(--surface);
@@ -596,6 +615,14 @@
             <span id="copy-text">Checking…</span>
         </div>
         <div id="copy-bar"><div></div></div>
+        <div id="audit-row">
+            <div id="audit-head">
+                <button id="audit-btn" onclick="startAudit()">Listen to the copy</button>
+                <span id="audit-text">Plays the built copy back on your Mac and reports any listed word still audible.</span>
+            </div>
+            <div id="audit-bar"><div></div></div>
+            <div id="audit-hits"></div>
+        </div>
     </div>
 
     <p class="section-label">Automatic scan</p>
@@ -1611,6 +1638,7 @@
         catch { copyPollTimer = setTimeout(refreshCopy, 5000); return; }
         if (!currentItem || currentItem.id !== id) return;
         setCopyUI(st);
+        refreshAudit();
         if (st.state === 'building' || st.state === 'queued') copyPollTimer = setTimeout(refreshCopy, 3000);
     }
 
@@ -1620,6 +1648,77 @@
         try { await fetch(`/api/build/${currentItem.id}`, { method: 'POST' }); }
         catch { toast('Could not reach the Clearfin server'); }
         refreshCopy();
+    }
+
+    /* ── Listen to the finished copy ──
+       Asks the Mac to transcribe the built copy and report any listed word
+       that is still audible in it. Shown only while a current copy exists. */
+    let auditPollTimer = null;
+
+    function fmtClock(sec) {
+        sec = Math.max(0, Math.round(sec));
+        const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+        return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+    }
+
+    function setAuditUI(a, copyReady) {
+        const row = document.getElementById('audit-row');
+        row.style.display = copyReady ? 'block' : 'none';
+        if (!copyReady) return;
+        const btn = document.getElementById('audit-btn');
+        const text = document.getElementById('audit-text');
+        const bar = document.getElementById('audit-bar');
+        const hits = document.getElementById('audit-hits');
+        const active = a.state === 'queued' || a.state === 'running';
+        bar.style.display = active ? 'block' : 'none';
+        btn.disabled = active;
+        btn.textContent = a.state === 'done' ? 'Listen again' : 'Listen to the copy';
+        hits.innerHTML = '';
+        if (active) {
+            bar.firstElementChild.style.width = (a.percent || 0) + '%';
+            text.textContent = a.state === 'queued' ? 'Waiting for your Mac…' : `${a.label || 'Listening'} — ${a.percent || 0}%`;
+        } else if (a.state === 'error') {
+            text.textContent = 'The check failed: ' + (a.error || 'unknown error');
+        } else if (a.state === 'done') {
+            const when = new Date(a.finished_at * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+            const shown = (a.hits || []).filter(h => h.kind !== 'left_in');
+            if (!shown.length) {
+                text.innerHTML = `<b>Clean.</b> Listened to the whole copy (${when}) and heard no listed word` + (a.left_in ? `, other than ${a.left_in} you chose to leave in.` : '.');
+            } else {
+                text.innerHTML = `<b>${a.missed} still audible</b>` + (a.maybe ? `, ${a.maybe} uncertain` : '') + ` (${when}). Times are in the built copy; the original time is approximate after any skip.`;
+                hits.innerHTML = shown.map(h => {
+                    const q = esc(h.quote || '').replace(/\{\{(.*?)\}\}/g, '<mark>$1</mark>');
+                    const label = h.kind === 'missed' ? 'STILL AUDIBLE' : 'UNCERTAIN';
+                    return `<div class="audit-hit"><span class="t">${fmtClock(h.copy_time)}</span><span class="k ${h.kind}">${label}</span>` +
+                        `original ≈ ${fmtClock(h.original_time)} · ${q}</div>`;
+                }).join('');
+            }
+        } else {
+            text.textContent = a.state === 'stale'
+                ? 'This copy has changed since it was last checked.'
+                : 'Plays the built copy back on your Mac and reports any listed word still audible.';
+        }
+    }
+
+    async function refreshAudit() {
+        clearTimeout(auditPollTimer);
+        if (!currentItem) return;
+        const id = currentItem.id;
+        if (!lastBuiltUrl) { setAuditUI({}, false); return; }
+        let a;
+        try { a = await (await fetch(`/api/audit/${id}`)).json(); }
+        catch { auditPollTimer = setTimeout(refreshAudit, 5000); return; }
+        if (!currentItem || currentItem.id !== id) return;
+        setAuditUI(a, true);
+        if (a.state === 'queued' || a.state === 'running') auditPollTimer = setTimeout(refreshAudit, 3000);
+    }
+
+    async function startAudit() {
+        if (!currentItem) return;
+        document.getElementById('audit-btn').disabled = true;
+        try { await fetch(`/api/audit/${currentItem.id}`, { method: 'POST' }); }
+        catch { toast('Could not reach the Clearfin server'); }
+        refreshAudit();
     }
 
     /* ── Automatic scan ──

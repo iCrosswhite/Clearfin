@@ -1,5 +1,6 @@
 import collections
 import hashlib
+import json
 import os
 import queue
 import re
@@ -129,6 +130,20 @@ def init_db():
                 label      TEXT,
                 error      TEXT,
                 found      INTEGER,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        # The "listen to the finished copy" check (see the audit routes).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS audit_jobs (
+                item_id    TEXT PRIMARY KEY,
+                copy_name  TEXT NOT NULL,
+                status     TEXT NOT NULL,
+                percent    INTEGER NOT NULL DEFAULT 0,
+                label      TEXT,
+                error      TEXT,
+                result     TEXT,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             )
@@ -929,7 +944,11 @@ def process_audio(item_id):
         return jsonify({"error": str(exc)}), 502
     if not os.path.exists(local_path):
         return jsonify({"error": "source not found"}), 404
+    return stream_speech_audio(local_path)
 
+
+def stream_speech_audio(local_path):
+    """16 kHz mono WAV of a file's speech: the centre channel of a surround track."""
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
          "stream=channels", "-of", "csv=p=0", local_path],
@@ -960,6 +979,206 @@ def process_audio(item_id):
             proc.wait()
 
     return Response(generate(), mimetype="audio/wav", headers={"X-Audio-Channels": str(channels)})
+
+
+
+
+# ── Listening to the finished copy ───────────────────────────────────────────
+#
+# DECISION (2026-10): the scan finds words in the *original* and plans mutes;
+# nothing proved the finished file was clean. This sends the built copy back to
+# the Mac, which transcribes it and reports any word from the word list that is
+# still audible. It is the direct test of the result — it would have caught the
+# two Ant-Man words that were never marked.
+
+def _skip_ranges(segments, duration):
+    """The stretches the build cuts out, padded and merged exactly as it does."""
+    ranges = []
+    for s in sorted((s for s in segments if s["type"] != "Commercial"), key=lambda s: s["start"]):
+        start = max(0.0, s["start"] - CUT_PAD_SECONDS)
+        end = min(duration, s["end"] + CUT_PAD_SECONDS)
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+        else:
+            ranges.append((start, end))
+    return ranges
+
+
+def copy_time_to_original(t, ranges):
+    """Time in the built copy -> time in the original. Approximate after a cut:
+    stream-copy cuts land on keyframes, so the copy drifts a little per cut."""
+    shift = 0.0
+    for start, end in ranges:
+        if t + shift >= start:
+            shift += end - start
+        else:
+            break
+    return t + shift
+
+
+def _audit_json(row):
+    if row is None:
+        return {"state": "none"}
+    out = {"state": row["status"], "percent": row["percent"], "label": row["label"], "error": row["error"]}
+    if row["status"] != "done":
+        return out
+    name = current_filtered_name(row["item_id"])
+    if name != row["copy_name"] or not (FILTERED_DIR / row["copy_name"]).exists():
+        return {"state": "stale"}
+
+    result = json.loads(row["result"] or "{}")
+    try:
+        _, duration = jellyfin_item_info(row["item_id"])
+    except Exception:
+        duration = 0
+    ranges = _skip_ranges(get_item_segments(row["item_id"]), duration)
+    with get_db() as conn:
+        left_in = [
+            ((r["start_ticks"] / 1e7), (r["note"] or "").strip().lower())
+            for r in conn.execute(
+                "SELECT start_ticks, note FROM segments WHERE item_id = ? AND enabled = 0", (row["item_id"],)
+            )
+        ]
+
+    hits = []
+    for h in result.get("hits", []):
+        original = copy_time_to_original(float(h["copy_time"]), ranges)
+        word = str(h.get("word", "")).strip().lower()
+        on_purpose = any(abs(original - t) < 30 and (w == word or w in word or word in w) for t, w in left_in)
+        kind = "left_in" if on_purpose else ("maybe" if h.get("verified") is False else "missed")
+        hits.append({**h, "original_time": round(original, 1), "kind": kind})
+    out["hits"] = hits
+    out["missed"] = sum(1 for h in hits if h["kind"] == "missed")
+    out["maybe"] = sum(1 for h in hits if h["kind"] == "maybe")
+    out["left_in"] = sum(1 for h in hits if h["kind"] == "left_in")
+    out["finished_at"] = row["updated_at"]
+    return out
+
+
+@app.route("/api/audit/<item_id>", methods=["GET"])
+def audit_status(item_id):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM audit_jobs WHERE item_id = ?", (item_id,)).fetchone()
+    return jsonify(_audit_json(row))
+
+
+@app.route("/api/audit/<item_id>", methods=["POST"])
+def audit_queue(item_id):
+    """Queues a listen to the movie's built copy. The copy has to exist."""
+    name = current_filtered_name(item_id)
+    if name is None or not (FILTERED_DIR / name).exists():
+        return jsonify({"error": "Build the filtered copy first."}), 409
+    now = time.time()
+    with get_db() as conn:
+        row = conn.execute("SELECT status FROM audit_jobs WHERE item_id = ?", (item_id,)).fetchone()
+        if row is not None and row["status"] in ("queued", "running"):
+            return jsonify({"state": row["status"]})
+        conn.execute(
+            "INSERT INTO audit_jobs (item_id, copy_name, status, percent, label, error, result, created_at, updated_at) "
+            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET copy_name = excluded.copy_name, status = 'queued', percent = 0, "
+            "label = 'Waiting for your Mac', error = NULL, result = NULL, created_at = excluded.created_at, "
+            "updated_at = excluded.updated_at",
+            (item_id, name, now, now),
+        )
+        conn.commit()
+    return jsonify({"state": "queued"}), 202
+
+
+@app.route("/api/audit/<item_id>", methods=["DELETE"])
+def audit_cancel(item_id):
+    with get_db() as conn:
+        conn.execute("DELETE FROM audit_jobs WHERE item_id = ?", (item_id,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/audit-next", methods=["GET"])
+def audit_next():
+    """Called by the Mac worker. Claims the oldest queued check, if any."""
+    global _worker_last_seen
+    _worker_last_seen = time.time()
+    now = time.time()
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE audit_jobs SET status = 'queued', label = 'Waiting', updated_at = ? "
+            "WHERE status = 'running' AND updated_at < ?",
+            (now, now - STALE_RUNNING_SECONDS),
+        )
+        row = conn.execute(
+            "SELECT item_id FROM audit_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 1"
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return "", 204
+        conn.execute(
+            "UPDATE audit_jobs SET status = 'running', percent = 0, label = 'Starting', error = NULL, updated_at = ? "
+            "WHERE item_id = ?",
+            (now, row["item_id"]),
+        )
+        conn.commit()
+    return jsonify({"item_id": row["item_id"], "name": row["item_id"]})
+
+
+@app.route("/api/audit/<item_id>/progress", methods=["POST"])
+def audit_progress(item_id):
+    body = request.json or {}
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE audit_jobs SET percent = ?, label = ?, updated_at = ? WHERE item_id = ? AND status = 'running'",
+            (int(body.get("percent", 0)), body.get("label", ""), time.time(), item_id),
+        )
+        conn.commit()
+    return ("", 200) if cur.rowcount else ("", 410)
+
+
+@app.route("/api/audit/<item_id>/fail", methods=["POST"])
+def audit_fail(item_id):
+    body = request.json or {}
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE audit_jobs SET status = 'error', error = ?, label = 'Failed', updated_at = ? WHERE item_id = ?",
+            (str(body.get("error", "unknown error"))[:500], time.time(), item_id),
+        )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/audit/<item_id>/complete", methods=["POST"])
+def audit_complete(item_id):
+    body = request.json or {}
+    hits = [
+        {
+            "word": str(h.get("word", ""))[:60],
+            "category": h.get("category") or "profanity",
+            "quote": str(h.get("quote", ""))[:400],
+            "copy_time": float(h["copy_time"]),
+            "verified": h.get("verified") is not False,
+            "confidence": h.get("verify_confidence"),
+        }
+        for h in body.get("hits", [])
+    ]
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE audit_jobs SET status = 'done', percent = 100, label = 'Done', result = ?, updated_at = ? "
+            "WHERE item_id = ?",
+            (json.dumps({"hits": hits}), time.time(), item_id),
+        )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/audit/<item_id>/audio", methods=["GET"])
+def audit_audio(item_id):
+    """The built copy's speech, for the check."""
+    with get_db() as conn:
+        row = conn.execute("SELECT copy_name FROM audit_jobs WHERE item_id = ?", (item_id,)).fetchone()
+    if row is None:
+        return jsonify({"error": "no check queued"}), 404
+    path = FILTERED_DIR / row["copy_name"]
+    if not path.exists():
+        return jsonify({"error": "copy not found"}), 404
+    return stream_speech_audio(str(path))
 
 
 @app.route("/api/segments-summary", methods=["GET"])

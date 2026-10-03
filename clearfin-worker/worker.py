@@ -60,18 +60,18 @@ def normalise(word):
     return re.sub(r"[^a-z']", "", word.lower())
 
 
-def report(item_id, percent, label):
+def report(item_id, percent, label, base="process"):
     """Returns False if the job was cancelled on the server."""
     try:
-        r = requests.post(f"{SERVER}/api/process/{item_id}/progress",
+        r = requests.post(f"{SERVER}/api/{base}/{item_id}/progress",
                           json={"percent": int(percent), "label": label}, timeout=10)
         return r.status_code != 410
     except requests.RequestException:
         return True
 
 
-def download_audio(item_id, dest):
-    with requests.get(f"{SERVER}/api/process/{item_id}/audio", stream=True, timeout=(10, 120)) as r:
+def download_audio(item_id, dest, base="process"):
+    with requests.get(f"{SERVER}/api/{base}/{item_id}/audio", stream=True, timeout=(10, 120)) as r:
         r.raise_for_status()
         total = 0
         with open(dest, "wb") as f:
@@ -81,7 +81,7 @@ def download_audio(item_id, dest):
     return total
 
 
-def transcribe(item_id, audio_path):
+def transcribe(item_id, audio_path, base="process"):
     import mlx_whisper
     from mlx_whisper.audio import load_audio
 
@@ -96,7 +96,7 @@ def transcribe(item_id, audio_path):
         first, last = i == 0, i == len(starts) - 1
 
         pct = 8 + 84 * (i / len(starts))
-        if not report(item_id, pct, f"Transcribing ({int(cs // 60)}–{int(ce // 60)} min of {int(total // 60)})"):
+        if not report(item_id, pct, f"Transcribing ({int(cs // 60)}–{int(ce // 60)} min of {int(total // 60)})", base):
             raise RuntimeError("cancelled")
 
         result = mlx_whisper.transcribe(
@@ -204,7 +204,7 @@ VERIFY_TOLERANCE = 2.0
 VERIFY_MIN_CONFIDENCE = 0.4
 
 
-def verify(item_id, audio, detections):
+def verify(item_id, audio, detections, base="process"):
     """
     DECISION (2026-10): Whisper sometimes invents words (typically a swear or
     "God") in loud action or music with no clear speech. On Civil War the
@@ -219,7 +219,7 @@ def verify(item_id, audio, detections):
     patterns = load_patterns()
     total = len(audio) / sr
     for n, d in enumerate(detections):
-        report(item_id, 92 + 6 * (n / max(1, len(detections))), f"Double-checking finds ({n + 1} of {len(detections)})")
+        report(item_id, 92 + 6 * (n / max(1, len(detections))), f"Double-checking finds ({n + 1} of {len(detections)})", base)
         lo = max(0.0, d["match_start"] - VERIFY_MARGIN)
         hi = min(total, d["end"] + VERIFY_MARGIN)
         result = mlx_whisper.transcribe(
@@ -270,25 +270,68 @@ def process(job):
     log(f"  server added {r.json().get('added')}")
 
 
+def audit(job):
+    """
+    DECISION (2026-10): listens to a movie's *finished* filtered copy and
+    reports any word from the word list that is still audible. The scan plans
+    mutes from the original; this is the direct proof that the result is clean.
+    Hits are sent with their time in the copy; the server maps them back.
+    """
+    item_id = job["item_id"]
+    log(f"Listening to the built copy of {item_id}")
+    report(item_id, 1, "Fetching audio", "audit")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        audio_path = Path(tmp) / "audio.wav"
+        size = download_audio(item_id, audio_path, "audit")
+        log(f"  audio: {size / 1e6:.0f} MB")
+
+        words, audio = transcribe(item_id, audio_path, "audit")
+        report(item_id, 92, "Finding profanity", "audit")
+        detections = detect(words)
+        log(f"  {len(detections)} words still audible; double-checking")
+        detections = verify(item_id, audio, detections, "audit")
+
+    hits = [{
+        "word": d["word"],
+        "category": d["category"],
+        "quote": d["quote"],
+        "copy_time": d["match_start"],
+        "verified": d["verified"],
+        "verify_confidence": d.get("verify_confidence"),
+    } for d in detections]
+    r = requests.post(f"{SERVER}/api/audit/{item_id}/complete", json={"hits": hits}, timeout=30)
+    r.raise_for_status()
+    log(f"  reported {len(hits)}")
+
+
+def run_job(job, base, handler):
+    try:
+        handler(job)
+    except Exception as exc:
+        if str(exc) == "cancelled":
+            log("  cancelled")
+        else:
+            traceback.print_exc()
+            try:
+                requests.post(f"{SERVER}/api/{base}/{job['item_id']}/fail",
+                              json={"error": f"{type(exc).__name__}: {exc}"}, timeout=10)
+            except requests.RequestException:
+                pass
+
+
 def main():
     log(f"Clearfin worker polling {SERVER}")
     while True:
         try:
             r = requests.get(f"{SERVER}/api/process/next", timeout=10)
             if r.status_code == 200:
-                job = r.json()
-                try:
-                    process(job)
-                except Exception as exc:
-                    if str(exc) == "cancelled":
-                        log("  cancelled")
-                    else:
-                        traceback.print_exc()
-                        try:
-                            requests.post(f"{SERVER}/api/process/{job['item_id']}/fail",
-                                          json={"error": f"{type(exc).__name__}: {exc}"}, timeout=10)
-                        except requests.RequestException:
-                            pass
+                run_job(r.json(), "process", process)
+                continue
+            # Nothing to scan: any finished copies waiting to be listened to?
+            r = requests.get(f"{SERVER}/api/audit-next", timeout=10)
+            if r.status_code == 200:
+                run_job(r.json(), "audit", audit)
                 continue
         except requests.RequestException:
             pass
