@@ -10,10 +10,16 @@ import SwiftUI
 
 /// Full-screen PIN entry for Apple TV.
 ///
-/// The dots are drawn here from the digits typed, never by a system password
-/// field, so they always match what's been entered whether the PIN comes from
-/// the Siri Remote's number pad (below) or the iPhone Remote keyboard (the
-/// text field, which is kept transparent so only our dots show).
+/// The dots are drawn here from the digits typed, so they always match what
+/// has been entered whether the PIN comes from the iPhone Remote keyboard or
+/// the number pad below.
+///
+/// DECISION (2026-10): follows Apple's tvOS keyboard guidance — a hidden
+/// `UITextField` is made first responder as soon as the screen appears, which
+/// brings the keyboard up by itself (so the iPhone Remote keyboard connects
+/// right away, with no hunting for a field first). It is a secure field, so
+/// the system's own keyboard screen masks what's typed rather than showing the
+/// PIN in clear on the television.
 struct TVPinEntryView: View {
 
     let reason: String?
@@ -23,7 +29,6 @@ struct TVPinEntryView: View {
     let onCancel: () -> Void
 
     private enum Focus: Hashable {
-        case field
         case key(String)
         case done
         case cancel
@@ -61,21 +66,12 @@ struct TVPinEntryView: View {
                 }
                 .animation(.easeOut(duration: 0.12), value: pin.count)
 
-                // Receives typing from the iPhone Remote keyboard. Transparent:
-                // the dots above are the only thing drawn.
-                TextField("", text: $pin)
-                    .keyboardType(.numberPad)
-                    .foregroundStyle(.clear)
-                    .tint(.clear)
-                    .focused($focus, equals: .field)
+                // Receives typing (and brings the keyboard up). Invisible: the
+                // dots above are the only thing this screen draws.
+                PinTextField(text: $pin)
+                    .frame(width: 60, height: 60)
                     .opacity(0.02)
-                    .frame(maxWidth: 520)
-                    .onChange(of: pin) { _, newValue in
-                        let digits = newValue.filter(\.isNumber)
-                        if digits != newValue {
-                            pin = digits
-                        }
-                    }
+                    .allowsHitTesting(false)
             }
             .frame(height: 70)
 
@@ -118,6 +114,61 @@ struct TVPinEntryView: View {
             }
         } else if pin.count < 30 {
             pin.append(key)
+        }
+    }
+}
+
+/// A hidden, secure, numeric `UITextField` that becomes first responder on
+/// appearing. Kept to digits only.
+private struct PinTextField: UIViewRepresentable {
+
+    @Binding
+    var text: String
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.isSecureTextEntry = true
+        field.keyboardType = .numberPad
+        field.clearsOnBeginEditing = false
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
+
+        // The view has to be in a window before it can take first responder.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            field.becomeFirstResponder()
+        }
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        // The number pad edits `text` too; keep the field in step with it.
+        if field.text != text {
+            field.text = text
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+
+        @Binding
+        var text: String
+
+        init(text: Binding<String>) {
+            _text = text
+        }
+
+        @objc
+        func editingChanged(_ field: UITextField) {
+            let digits = (field.text ?? "").filter(\.isNumber)
+            if digits != field.text {
+                field.text = digits
+            }
+            if digits != text {
+                text = digits
+            }
         }
     }
 }
