@@ -1122,6 +1122,31 @@ def start_preview(item_id):
     return jsonify({"state": "building"})
 
 
+@app.route("/api/preview/<item_id>", methods=["DELETE"])
+def delete_preview(item_id):
+    """
+    "Done reviewing": removes this movie's review file. It is only a
+    browser-friendly copy for the review player — never used by the Apple TV
+    or iPhone — and is rebuilt if the movie is ever reviewed again.
+    """
+    if get_preview_state(item_id) == "building":
+        return jsonify({"error": "still being prepared"}), 409
+    path = preview_path(item_id)
+    freed = 0
+    if path.exists():
+        freed = path.stat().st_size
+        path.unlink()
+    with get_db() as conn:
+        conn.execute("DELETE FROM filtered_use WHERE filename = ?", (f"previews/{path.name}",))
+        conn.commit()
+    with _preview_state_guard:
+        _preview_state.pop(item_id, None)
+    if freed:
+        with open(CLEANUP_LOG, "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} removed review file {path.name} ({freed / 1e9:.1f} GB): done reviewing\n")
+    return jsonify({"freed": freed})
+
+
 @app.route("/api/stream/<item_id>", methods=["GET"])
 def stream(item_id):
     """
@@ -1136,6 +1161,7 @@ def stream(item_id):
     preview = preview_path(item_id)
 
     if preview.exists():
+        touch_filtered(f"previews/{preview.name}")
         return send_file(str(preview), mimetype="video/mp4", conditional=True)
 
     try:
@@ -1222,6 +1248,9 @@ FILTERED_NAME_RE = re.compile(r"^([0-9a-f]{32})-([0-9a-f]{16})\.mp4$")
 
 # A copy not played, downloaded or built for this long is deleted.
 UNUSED_LIMIT_SECONDS = 48 * 3600
+# Review files (browser previews) are a safety net behind the "Done reviewing"
+# button: any not played for this long are removed.
+PREVIEW_UNUSED_LIMIT_SECONDS = 7 * 24 * 3600
 # An out-of-date copy (superseded by newer edits) is deleted once nobody has
 # touched it for this long, so one that is mid-play is never pulled away.
 STALE_GRACE_SECONDS = 2 * 3600
@@ -1358,6 +1387,19 @@ def plan_cleanup(now=None):
                     doomed.append((p, size, "out of date: newer edits exist" if current else "no active edits any more"))
             elif idle > UNUSED_LIMIT_SECONDS:
                 doomed.append((p, size, f"not used for {int(idle // 3600)} hours"))
+
+    # Review files
+    for p in PREVIEW_DIR.glob("*-preview.mp4"):
+        item_id = p.name.split("-")[0]
+        if get_preview_state(item_id) == "building":
+            continue
+        try:
+            size = p.stat().st_size
+            idle = now - used.get(f"previews/{p.name}", p.stat().st_mtime)
+        except OSError:
+            continue
+        if idle > PREVIEW_UNUSED_LIMIT_SECONDS:
+            doomed.append((p, size, f"review file not played for {int(idle // 86400)} days"))
     return doomed
 
 
@@ -1371,8 +1413,9 @@ def run_cleanup(dry=False):
         try:
             p.unlink()
             freed += size
+            key = f"previews/{p.name}" if p.parent == PREVIEW_DIR else p.name
             with get_db() as conn:
-                conn.execute("DELETE FROM filtered_use WHERE filename = ?", (p.name,))
+                conn.execute("DELETE FROM filtered_use WHERE filename = ?", (key,))
                 conn.commit()
             with open(CLEANUP_LOG, "a") as f:
                 f.write(line + "\n")

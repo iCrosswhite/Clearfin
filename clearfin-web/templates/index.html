@@ -180,6 +180,11 @@
         #preview-bar input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
         #preview-state { font-size: 0.78rem; color: var(--text-secondary); }
         #preview-state.live { color: #8fb4d9; }
+        .note-btn {
+            background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 5px 12px;
+            font-size: 0.78rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
+        .note-btn:hover { background: var(--accent-hover); }
         #built-btn {
             margin-left: auto; background: none; border: 1px solid var(--border); color: var(--text-secondary);
             border-radius: 999px; padding: 5px 12px; font-size: 0.78rem; font-weight: 600; font-family: inherit; cursor: pointer;
@@ -548,6 +553,7 @@
         <div id="preview-bar">
             <label><input type="checkbox" id="preview-toggle" checked onchange="setPreview(this.checked)"> Preview as edited</label>
             <span id="preview-state" class="live">Mutes are silenced and skips are jumped over while you watch here, just as the TV will play it.</span>
+            <button id="done-review-btn" class="note-btn" onclick="doneReviewing()" style="display:none" title="Deletes this movie's review file to free space. It is rebuilt if you review the movie again.">Done reviewing</button>
             <button id="built-btn" onclick="toggleBuiltCopy()" style="display:none">Play the built copy</button>
         </div>
         <div id="timeline" title="Click to jump"><div id="playhead" style="left:0"></div></div>
@@ -1090,7 +1096,17 @@
         '<strong>End Edit</strong> where it should stop. It saves using the ' +
         'Skip/Mute setting below, then you can click the segment to fine-tune it.';
 
+    async function refreshDoneButton(id) {
+        try {
+            const st = await (await fetch(`/api/preview/${id}/status`)).json();
+            if (currentItem && currentItem.id === id) {
+                document.getElementById('done-review-btn').style.display = st.state === 'ready' ? 'inline-block' : 'none';
+            }
+        } catch (_) {}
+    }
+
     function attachStream(id) {
+        refreshDoneButton(id);
         const player = document.getElementById('player');
         player.onerror = () => {
             setPlayerNote(
@@ -1142,14 +1158,14 @@
                 break;
 
             case 'none':
-                setPlayerNote('Preparing this movie for review… this takes a minute or two the first time. It only happens once per movie.');
-                try {
-                    await fetch(`/api/preview/${id}`, { method: 'POST' });
-                } catch {
-                    setPlayerNote('Could not start preparing this file.', true);
-                    return;
-                }
-                pollPreview(id);
+                // DECISION (2026-10): the review file is only built when asked
+                // for. Opening a movie to run the scan, check its marks or
+                // build its filtered copy doesn't need it, and each one is
+                // the size of the movie.
+                setPlayerNote(
+                    '<button class="note-btn" onclick="startPreviewBuild()">Start the review player</button> ' +
+                    'It takes a minute or two to prepare the first time. Not needed for the scan or the filtered copy.'
+                );
                 break;
 
             default:
@@ -1160,6 +1176,40 @@
                     true
                 );
         }
+    }
+
+    async function startPreviewBuild() {
+        if (!currentItem) return;
+        const id = currentItem.id;
+        setPlayerNote('Preparing this movie for review… this takes a minute or two the first time.');
+        try {
+            await fetch(`/api/preview/${id}`, { method: 'POST' });
+        } catch {
+            setPlayerNote('Could not start preparing this file.', true);
+            return;
+        }
+        pollPreview(id);
+    }
+
+    async function doneReviewing() {
+        if (!currentItem) return;
+        const id = currentItem.id;
+        const player = document.getElementById('player');
+        // Let go of the file before deleting it.
+        clearTimeout(previewPollTimer);
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+        builtMode = false;
+        let res;
+        try { res = await fetch(`/api/preview/${id}`, { method: 'DELETE' }); }
+        catch { toast('Could not reach the Clearfin server'); return; }
+        if (!res.ok) { toast('Still being prepared — try again in a moment'); return; }
+        const data = await res.json();
+        toast(data.freed ? `Review file removed — ${(data.freed / 1e9).toFixed(1)} GB freed` : 'Nothing to remove');
+        document.getElementById('done-review-btn').style.display = 'none';
+        setCaptureEnabled(false);
+        setupPlayer(id);
     }
 
     function pollPreview(id) {
