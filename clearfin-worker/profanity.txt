@@ -28,6 +28,7 @@ cock|cocks|cocksucker\w*
 dick|dicks|dickhead\w*
 tits?
 boob|boobs
+orgy|orgies
 
 # mild (these were muted by hand on Ant-Man, so included)
 damn\w*
