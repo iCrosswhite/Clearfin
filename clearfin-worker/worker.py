@@ -25,7 +25,13 @@ import requests
 
 import subtitles
 
-SERVER = os.environ.get("CLEARFIN_SERVER", "http://10.0.4.44:8099").rstrip("/")
+# The server's home-network address first, then its Tailscale address, so the
+# worker keeps working when this Mac is away from home (see pick_server).
+SERVER_CANDIDATES = [
+    os.environ.get("CLEARFIN_SERVER", "http://10.0.4.44:8099").rstrip("/"),
+    "http://100.119.198.91:8099",
+]
+SERVER = SERVER_CANDIDATES[0]
 HERE = Path(__file__).resolve().parent
 WORDLIST = HERE / "profanity.txt"
 MODEL = "mlx-community/whisper-large-v3-turbo"
@@ -422,8 +428,24 @@ def run_job(job, base, handler):
                 pass
 
 
+def pick_server():
+    """Switches SERVER to the first address that answers. Called when the current one stops."""
+    global SERVER
+    for candidate in SERVER_CANDIDATES:
+        try:
+            if requests.get(f"{candidate}/api/process/worker", timeout=4).status_code == 200:
+                if candidate != SERVER:
+                    SERVER = candidate
+                    log(f"Clearfin worker now using {SERVER}")
+                return True
+        except requests.RequestException:
+            pass
+    return False
+
+
 def main():
     log(f"Clearfin worker polling {SERVER}")
+    failures = 0
     while True:
         try:
             r = requests.get(f"{SERVER}/api/process/next", timeout=10)
@@ -435,8 +457,11 @@ def main():
             if r.status_code == 200:
                 run_job(r.json(), "audit", audit)
                 continue
+            failures = 0
         except requests.RequestException:
-            pass
+            failures += 1
+            if failures >= 2:
+                pick_server()
         time.sleep(4)
 
 
