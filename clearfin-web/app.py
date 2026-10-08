@@ -140,6 +140,22 @@ def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        # Order in the scan queue (lower runs first); NULL means "by created_at".
+        pcols = {r["name"] for r in conn.execute("PRAGMA table_info(process_jobs)")}
+        if "priority" not in pcols:
+            conn.execute("ALTER TABLE process_jobs ADD COLUMN priority REAL")
+
+        # Deleted segments are kept for a while so a slip can be undone (see
+        # delete_segment). The whole row is stored, so a restore brings back the
+        # quote, the on/off switch and everything else exactly as it was.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS segment_trash (
+                trash_id   TEXT PRIMARY KEY,
+                item_id    TEXT NOT NULL,
+                row_json   TEXT NOT NULL,
+                deleted_at REAL NOT NULL
+            )
+        """)
         # The "listen to the finished copy" check (see the audit routes).
         conn.execute("""
             CREATE TABLE IF NOT EXISTS audit_jobs (
@@ -154,6 +170,9 @@ def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        acols = {r["name"] for r in conn.execute("PRAGMA table_info(audit_jobs)")}
+        if "name" not in acols:
+            conn.execute("ALTER TABLE audit_jobs ADD COLUMN name TEXT")
         conn.commit()
 
 
@@ -774,9 +793,27 @@ def _job_json(row):
     }
 
 
+def worker_online():
+    """
+    The Mac asks for work every few seconds while idle, but not while it is
+    busy with a scan, so "heard from it lately" alone said "offline" mid-scan.
+    A job that reported progress in the last two minutes counts as proof too.
+    """
+    now = time.time()
+    if now - _worker_last_seen < 30:
+        return True
+    with get_db() as conn:
+        busy = conn.execute(
+            "SELECT 1 FROM process_jobs WHERE status = 'running' AND updated_at > ? "
+            "UNION SELECT 1 FROM audit_jobs WHERE status = 'running' AND updated_at > ? LIMIT 1",
+            (now - 120, now - 120),
+        ).fetchone()
+    return busy is not None
+
+
 @app.route("/api/process/worker", methods=["GET"])
 def process_worker_status():
-    return jsonify({"online": (time.time() - _worker_last_seen) < 30})
+    return jsonify({"online": worker_online()})
 
 
 @app.route("/api/process/next", methods=["GET"])
@@ -796,7 +833,7 @@ def process_next():
         )
         row = conn.execute(
             "SELECT item_id, name FROM process_jobs WHERE status = 'queued' "
-            "ORDER BY created_at LIMIT 1"
+            "ORDER BY COALESCE(priority, created_at), created_at LIMIT 1"
         ).fetchone()
         if row is None:
             conn.commit()
@@ -826,12 +863,12 @@ def process_queue(item_id):
         if row is not None and row["status"] in ("queued", "running"):
             return jsonify({"status": row["status"]})
         conn.execute(
-            "INSERT INTO process_jobs (item_id, name, status, percent, label, error, found, created_at, updated_at) "
-            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?) "
+            "INSERT INTO process_jobs (item_id, name, status, percent, label, error, found, created_at, updated_at, priority) "
+            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?, ?) "
             "ON CONFLICT(item_id) DO UPDATE SET name = excluded.name, status = 'queued', percent = 0, "
             "label = 'Waiting for your Mac', error = NULL, found = NULL, created_at = excluded.created_at, "
-            "updated_at = excluded.updated_at",
-            (item_id, body.get("name"), now, now),
+            "updated_at = excluded.updated_at, priority = excluded.priority",
+            (item_id, body.get("name"), now, now, now),
         )
         conn.commit()
     return jsonify({"status": "queued"}), 202
@@ -1141,6 +1178,7 @@ def audit_status(item_id):
 @app.route("/api/audit/<item_id>", methods=["POST"])
 def audit_queue(item_id):
     """Queues a listen to the movie's built copy. The copy has to exist."""
+    name_hint = (request.get_json(silent=True) or {}).get("name")
     name = current_filtered_name(item_id)
     if name is None or not (FILTERED_DIR / name).exists():
         return jsonify({"error": "Build the filtered copy first."}), 409
@@ -1150,12 +1188,12 @@ def audit_queue(item_id):
         if row is not None and row["status"] in ("queued", "running"):
             return jsonify({"state": row["status"]})
         conn.execute(
-            "INSERT INTO audit_jobs (item_id, copy_name, status, percent, label, error, result, created_at, updated_at) "
-            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?) "
+            "INSERT INTO audit_jobs (item_id, copy_name, status, percent, label, error, result, created_at, updated_at, name) "
+            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?, ?) "
             "ON CONFLICT(item_id) DO UPDATE SET copy_name = excluded.copy_name, status = 'queued', percent = 0, "
             "label = 'Waiting for your Mac', error = NULL, result = NULL, created_at = excluded.created_at, "
-            "updated_at = excluded.updated_at",
-            (item_id, name, now, now),
+            "updated_at = excluded.updated_at, name = COALESCE(excluded.name, audit_jobs.name)",
+            (item_id, name, now, now, name_hint),
         )
         conn.commit()
     return jsonify({"state": "queued"}), 202
@@ -1257,6 +1295,123 @@ def audit_audio(item_id):
     return stream_speech_audio(str(path))
 
 
+# ── The queue page ────────────────────────────────────────────────────────────
+
+FINISHED_JOB_DAYS = 3
+
+
+@app.route("/api/queue", methods=["GET"])
+def queue_list():
+    """Everything the Mac is doing or has been asked to do, in the order it will run."""
+    now = time.time()
+    cutoff = now - FINISHED_JOB_DAYS * 86400
+    with get_db() as conn:
+        scans = conn.execute("SELECT * FROM process_jobs ORDER BY COALESCE(priority, created_at), created_at").fetchall()
+        listens = conn.execute("SELECT * FROM audit_jobs ORDER BY created_at").fetchall()
+
+    def row(kind, r, name):
+        return {
+            "item_id": r["item_id"], "kind": kind, "name": name or r["item_id"],
+            "status": r["status"], "percent": r["percent"], "label": r["label"], "error": r["error"],
+            "found": r["found"] if kind == "scan" else None, "updated_at": r["updated_at"],
+        }
+
+    jobs = [row("scan", r, r["name"]) for r in scans] + [row("listen", r, r["name"]) for r in listens]
+    active = [j for j in jobs if j["status"] in ("running", "queued")]
+    # The running one first, then the waiting scans in order, then waiting listens.
+    active.sort(key=lambda j: (j["status"] != "running", j["kind"] != "scan"))
+    finished = sorted(
+        (j for j in jobs if j["status"] not in ("running", "queued") and j["updated_at"] >= cutoff),
+        key=lambda j: -j["updated_at"],
+    )
+    place = 0
+    for j in active:
+        if j["status"] == "queued" and j["kind"] == "scan":
+            place += 1
+            j["place"] = place
+    return jsonify({"online": worker_online(), "jobs": active + finished})
+
+
+@app.route("/api/queue/order", methods=["POST"])
+def queue_order():
+    """Sets the order of the waiting scans: {order: [item_id, ...]} first to last."""
+    order = [str(i) for i in (request.json or {}).get("order", [])]
+    base = time.time() - 365 * 86400
+    with get_db() as conn:
+        for n, item_id in enumerate(order):
+            conn.execute(
+                "UPDATE process_jobs SET priority = ? WHERE item_id = ? AND status = 'queued'",
+                (base + n, item_id),
+            )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/queue/clear-finished", methods=["POST"])
+def queue_clear_finished():
+    """Tidies the list: forgets finished and failed jobs. Marks found are untouched."""
+    with get_db() as conn:
+        conn.execute("DELETE FROM process_jobs WHERE status NOT IN ('queued', 'running')")
+        conn.execute("DELETE FROM audit_jobs WHERE status NOT IN ('queued', 'running')")
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/item/<item_id>", methods=["GET"])
+def item_info(item_id):
+    """Name-free basics for opening a movie from the queue."""
+    try:
+        _, duration = jellyfin_item_info(item_id)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify({"RunTimeTicks": int(duration * 10_000_000)})
+
+
+# ── Undo for deleted segments ─────────────────────────────────────────────────
+
+TRASH_KEEP_SECONDS = 30 * 86400
+
+
+def _trash_label(row):
+    seg = json.loads(row["row_json"])
+    secs = seg["start_ticks"] / 1e7
+    when = f"{int(secs // 3600)}:{int(secs % 3600 // 60):02d}:{int(secs % 60):02d}"
+    kind = "mute" if seg["type"] == "Commercial" else "skip"
+    return f"{seg.get('note') or kind} at {when}"
+
+
+@app.route("/api/segments-trash/<item_id>", methods=["GET"])
+def trash_list(item_id):
+    now = time.time()
+    with get_db() as conn:
+        conn.execute("DELETE FROM segment_trash WHERE deleted_at < ?", (now - TRASH_KEEP_SECONDS,))
+        rows = conn.execute(
+            "SELECT * FROM segment_trash WHERE item_id = ? ORDER BY deleted_at DESC", (item_id,)
+        ).fetchall()
+        conn.commit()
+    return jsonify({"Items": [
+        {"TrashId": r["trash_id"], "Label": _trash_label(r), "DeletedAt": r["deleted_at"]} for r in rows
+    ]})
+
+
+@app.route("/api/segments-trash/<trash_id>/restore", methods=["POST"])
+def trash_restore(trash_id):
+    """Puts a deleted segment back exactly as it was, same id and all."""
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM segment_trash WHERE trash_id = ?", (trash_id,)).fetchone()
+        if row is None:
+            return jsonify({"error": "nothing to restore"}), 404
+        seg = json.loads(row["row_json"])
+        columns = list(seg.keys())
+        conn.execute(
+            f"INSERT OR REPLACE INTO segments ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+            [seg[c] for c in columns],
+        )
+        conn.execute("DELETE FROM segment_trash WHERE trash_id = ?", (trash_id,))
+        conn.commit()
+    return jsonify({"Id": seg["id"], "Label": _trash_label(row)})
+
+
 @app.route("/api/segments-summary", methods=["GET"])
 def segments_summary():
     """Item IDs that have at least one segment.
@@ -1332,6 +1487,13 @@ def update_segment(segment_id):
 @app.route("/api/segments/<segment_id>", methods=["DELETE"])
 def delete_segment(segment_id):
     with get_db() as conn:
+        row = conn.execute("SELECT * FROM segments WHERE id = ?", (segment_id,)).fetchone()
+        if row is not None:
+            # Kept for TRASH_KEEP_SECONDS so an accidental delete can be undone.
+            conn.execute(
+                "INSERT INTO segment_trash (trash_id, item_id, row_json, deleted_at) VALUES (?, ?, ?, ?)",
+                (str(uuid.uuid4()), row["item_id"], json.dumps(dict(row)), time.time()),
+            )
         conn.execute("DELETE FROM segments WHERE id = ?", (segment_id,))
         conn.commit()
     return "", 204

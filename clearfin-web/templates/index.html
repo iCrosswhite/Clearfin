@@ -221,6 +221,54 @@
         #copy-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
         #copy-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
 
+        /* ── Queue ── */
+        #queue-view { display: none; padding: 28px 24px; max-width: 820px; margin: 0 auto; }
+        #queue-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+        #queue-head h2 { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.5px; flex: 1; }
+        #queue-worker { font-size: 0.78rem; color: var(--text-secondary); }
+        #queue-worker.online { color: var(--skip); }
+        #queue-worker.offline { color: var(--danger); }
+        #queue-clear {
+            background: var(--card); color: var(--text); border: none; border-radius: 8px;
+            padding: 7px 14px; font-size: 0.8rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
+        #queue-empty { color: var(--text-secondary); font-size: 0.9rem; padding: 30px 0; text-align: center; }
+        .queue-label { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-secondary); margin: 22px 0 10px; }
+        .q-row {
+            display: flex; align-items: center; gap: 12px; background: var(--surface);
+            border-radius: 10px; padding: 11px 14px; margin-bottom: 8px; border: 1px solid transparent;
+        }
+        .q-row.dragging { opacity: 0.4; }
+        .q-row.over { border-color: var(--accent); }
+        .q-grip { color: var(--text-secondary); cursor: grab; user-select: none; font-size: 1rem; width: 14px; text-align: center; }
+        .q-num { color: var(--text-secondary); font-size: 0.8rem; font-weight: 700; width: 22px; text-align: right; }
+        .q-main { flex: 1; min-width: 0; }
+        .q-name { font-weight: 700; font-size: 0.92rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .q-name:hover { color: var(--accent-hover); }
+        .q-status { font-size: 0.78rem; color: var(--text-secondary); margin-top: 3px; line-height: 1.35; }
+        .q-status.error { color: var(--danger); }
+        .q-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 7px; overflow: hidden; }
+        .q-bar > div { height: 100%; background: var(--accent); transition: width 0.4s; }
+        .q-tag { font-size: 0.64rem; font-weight: 800; letter-spacing: 0.5px; padding: 1px 7px; border-radius: 999px; margin-right: 6px; background: rgba(62,107,150,0.3); color: #8fb4d9; }
+        .q-tag.done { background: rgba(74,222,128,0.16); color: var(--skip); }
+        .q-tag.error { background: rgba(248,113,113,0.16); color: var(--danger); }
+        .q-btns { display: flex; gap: 4px; }
+        .q-btn {
+            background: var(--card); color: var(--text); border: none; border-radius: 6px; min-width: 30px; height: 30px;
+            font-size: 0.85rem; font-family: inherit; cursor: pointer;
+        }
+        .q-btn:disabled { opacity: 0.3; cursor: default; }
+        .q-btn.wide { padding: 0 12px; font-weight: 700; font-size: 0.78rem; }
+        #queue-badge { display: none; margin-left: 6px; background: var(--accent); color: #fff; font-size: 0.68rem; font-weight: 800; border-radius: 999px; padding: 1px 7px; }
+
+        /* ── Undo delete ── */
+        #undo-row { display: none; align-items: center; gap: 12px; margin: -4px 0 12px; }
+        #undo-btn {
+            background: var(--card); color: var(--text); border: none; border-radius: 8px;
+            padding: 7px 14px; font-size: 0.82rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
+        #undo-text { font-size: 0.78rem; color: var(--text-secondary); }
+
         #audit-row { display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--card); }
         #audit-head { display: flex; align-items: center; gap: 14px; }
         #audit-btn {
@@ -551,6 +599,7 @@
     <div id="lib-tabs">
         <button class="lib-tab active" id="tab-movies" onclick="setLibrary('movies')">Movies</button>
         <button class="lib-tab" id="tab-tv" onclick="setLibrary('tv')">TV Shows</button>
+        <button class="lib-tab" id="tab-queue" onclick="showQueue()">Queue<span id="queue-badge"></span></button>
     </div>
     <input id="search" type="search" placeholder="Search movies…" oninput="filterLibrary(this.value)">
 </header>
@@ -558,6 +607,15 @@
 <div id="library-view">
     <div id="loading"><div class="spin"></div>Loading library…</div>
     <div id="movie-grid"></div>
+</div>
+
+<div id="queue-view">
+    <div id="queue-head">
+        <h2>Queue</h2>
+        <span id="queue-worker"></span>
+        <button id="queue-clear" onclick="clearFinishedJobs()" title="Forgets finished and failed jobs. Marks that were found are kept.">Clear finished</button>
+    </div>
+    <div id="queue-list"></div>
 </div>
 
 <div id="episodes-view">
@@ -638,6 +696,10 @@
     </div>
 
     <p class="section-label">Segments</p>
+    <div id="undo-row">
+        <button id="undo-btn" onclick="undoDelete()">↶ Undo delete</button>
+        <span id="undo-text"></span>
+    </div>
     <div id="segments-list"></div>
 
     <p class="section-label" id="form-label">Add Segment</p>
@@ -795,7 +857,7 @@
        differs. Episodes get a list rather than a grid because the useful
        information is the number and title, not the artwork. */
     async function setLibrary(kind) {
-        if (kind === libraryKind && !currentSeries) return;
+        if (kind === libraryKind && !currentSeries && !queueOpen) return;
         libraryKind = kind;
         currentSeries = null;
 
@@ -874,7 +936,10 @@
        to that series' episode list, not the shows grid. */
     function goBack() {
         const inDetail = document.getElementById('detail-view').style.display === 'block';
-        if (inDetail && currentSeries) {
+        if (inDetail && cameFromQueue) {
+            stopPlayer();
+            showQueue();
+        } else if (inDetail && currentSeries) {
             stopPlayer();
             openSeries(currentSeries);
         } else {
@@ -884,6 +949,8 @@
 
     /* ── Movie detail ── */
     async function openMovie(id, name, year, runtimeTicks) {
+        if (queueOpen) leaveQueue();
+        document.getElementById('queue-view').style.display = 'none';
         currentItem = { id, name, year, runtimeTicks };
         document.getElementById('library-view').style.display = 'none';
         document.getElementById('episodes-view').style.display = 'none';
@@ -922,6 +989,10 @@
     function showLibrary() {
         stopPlayer();
         currentSeries = null;
+        if (queueOpen) leaveQueue();
+        cameFromQueue = false;
+        document.getElementById('tab-movies').classList.toggle('active', libraryKind === 'movies');
+        document.getElementById('tab-tv').classList.toggle('active', libraryKind === 'tv');
 
         document.getElementById('detail-view').style.display = 'none';
         document.getElementById('episodes-view').style.display = 'none';
@@ -936,6 +1007,7 @@
         const res = await fetch(`/api/segments/${currentItem.id}?all=1`);
         const data = res.ok ? await res.json() : { Items: [] };
         renderSegments(data.Items || []);
+        refreshUndo();
     }
 
     function renderSegments(segs) {
@@ -1102,7 +1174,7 @@
         await fetch(`/api/segments/${id}`, { method: 'DELETE' });
         if (editingSegmentId === id) cancelEdit(false);
         await loadSegments();
-        toast('Segment removed');
+        toast('Segment removed — Undo delete is above the list');
     }
 
     /* ── Review player setup ──
@@ -1656,6 +1728,194 @@
         refreshCopy();
     }
 
+    /* ── Queue ──
+       Every scan the Mac has been asked to do, in the order it will do them.
+       Waiting scans can be dragged (or nudged with the arrows) to reorder;
+       the Mac always takes the one at the top next. */
+    let queueOpen = false, queueTimer = null, queueData = null, dragId = null, cameFromQueue = false;
+
+    function queueNote(j) {
+        if (j.kind === 'listen') {
+            if (j.status === 'running') return `${j.label || 'Listening'} — ${j.percent || 0}%`;
+            if (j.status === 'queued') return 'Waiting to listen to the finished copy';
+            if (j.status === 'error') return j.error || 'The check failed';
+            return 'Finished-copy check done';
+        }
+        if (j.status === 'running') return `${j.label || 'Working'} — ${j.percent || 0}%`;
+        if (j.status === 'queued') return `Waiting — number ${j.place} in line`;
+        if (j.status === 'error') return j.error || 'The scan failed';
+        return `Done${j.found == null ? '' : ' — ' + j.found + ' new find' + (j.found === 1 ? '' : 's')}`;
+    }
+
+    function renderQueue() {
+        const list = document.getElementById('queue-list');
+        const w = document.getElementById('queue-worker');
+        w.textContent = queueData.online ? 'Mac is online' : 'Mac is offline';
+        w.className = queueData.online ? 'online' : 'offline';
+
+        const jobs = queueData.jobs;
+        if (!jobs.length) { list.innerHTML = '<div id="queue-empty">Nothing is queued. Press Process on a movie to add it.</div>'; return; }
+
+        const waiting = jobs.filter(j => j.kind === 'scan' && j.status === 'queued');
+        const row = j => {
+            const active = j.status === 'running' || j.status === 'queued';
+            const reorder = j.kind === 'scan' && j.status === 'queued';
+            const idx = reorder ? waiting.findIndex(x => x.item_id === j.item_id) : -1;
+            const tag = j.kind === 'listen' ? '<span class="q-tag">LISTEN</span>' :
+                j.status === 'done' ? '<span class="q-tag done">DONE</span>' :
+                j.status === 'error' ? '<span class="q-tag error">FAILED</span>' : '';
+            const bar = j.status === 'running' ? `<div class="q-bar"><div style="width:${j.percent || 0}%"></div></div>` : '';
+            const buttons = reorder
+                ? `<button class="q-btn" data-up="${j.item_id}" ${idx === 0 ? 'disabled' : ''} title="Move up">↑</button>` +
+                  `<button class="q-btn" data-down="${j.item_id}" ${idx === waiting.length - 1 ? 'disabled' : ''} title="Move down">↓</button>`
+                : '';
+            const end = active
+                ? `<button class="q-btn" data-cancel="${j.item_id}" data-kind="${j.kind}" data-running="${j.status === 'running'}" title="${j.status === 'running' ? 'Stop' : 'Remove from the queue'}">✕</button>`
+                : j.status === 'error' && j.kind === 'scan'
+                    ? `<button class="q-btn wide" data-retry="${j.item_id}">Retry</button>` : '';
+            return `<div class="q-row" data-id="${j.item_id}" ${reorder ? 'draggable="true"' : ''}>
+                ${reorder ? '<span class="q-grip" title="Drag to reorder">⋮⋮</span><span class="q-num">' + j.place + '</span>' : '<span class="q-grip"></span><span class="q-num"></span>'}
+                <div class="q-main">
+                    <div class="q-name" data-open="${j.item_id}" data-name="${esc(j.name)}">${esc(j.name)}</div>
+                    <div class="q-status ${j.status === 'error' ? 'error' : ''}">${tag}${esc(queueNote(j))}</div>
+                    ${bar}
+                </div>
+                <div class="q-btns">${buttons}${end}</div>
+            </div>`;
+        };
+        const active = jobs.filter(j => j.status === 'running' || j.status === 'queued');
+        const finished = jobs.filter(j => !(j.status === 'running' || j.status === 'queued'));
+        list.innerHTML = (active.length ? '<p class="queue-label">In progress and waiting</p>' + active.map(row).join('') : '') +
+            (finished.length ? '<p class="queue-label">Finished (last 3 days)</p>' + finished.map(row).join('') : '');
+        wireQueue();
+    }
+
+    async function postOrder(ids) {
+        await fetch('/api/queue/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order: ids }) });
+        await refreshQueue();
+    }
+
+    function waitingIds() {
+        return queueData.jobs.filter(j => j.kind === 'scan' && j.status === 'queued').map(j => j.item_id);
+    }
+
+    function wireQueue() {
+        const list = document.getElementById('queue-list');
+        list.querySelectorAll('[data-open]').forEach(el => el.onclick = () => openFromQueue(el.dataset.open, el.dataset.name));
+        list.querySelectorAll('[data-up],[data-down]').forEach(el => el.onclick = () => {
+            const id = el.dataset.up || el.dataset.down, ids = waitingIds(), i = ids.indexOf(id);
+            const j = el.dataset.up ? i - 1 : i + 1;
+            if (i < 0 || j < 0 || j >= ids.length) return;
+            [ids[i], ids[j]] = [ids[j], ids[i]];
+            postOrder(ids);
+        });
+        list.querySelectorAll('[data-cancel]').forEach(el => el.onclick = async () => {
+            if (el.dataset.running === 'true' && !confirm('Stop this scan? It will start over if you queue it again.')) return;
+            await fetch(el.dataset.kind === 'listen' ? `/api/audit/${el.dataset.cancel}` : `/api/process/${el.dataset.cancel}`, { method: 'DELETE' });
+            refreshQueue();
+        });
+        list.querySelectorAll('[data-retry]').forEach(el => el.onclick = async () => {
+            const job = queueData.jobs.find(j => j.item_id === el.dataset.retry);
+            await fetch(`/api/process/${el.dataset.retry}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: job ? job.name : null }) });
+            refreshQueue();
+        });
+        list.querySelectorAll('.q-row[draggable="true"]').forEach(rowEl => {
+            rowEl.addEventListener('dragstart', e => { dragId = rowEl.dataset.id; rowEl.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+            rowEl.addEventListener('dragend', () => { dragId = null; rowEl.classList.remove('dragging'); list.querySelectorAll('.over').forEach(x => x.classList.remove('over')); });
+            rowEl.addEventListener('dragover', e => { if (dragId && dragId !== rowEl.dataset.id) { e.preventDefault(); rowEl.classList.add('over'); } });
+            rowEl.addEventListener('dragleave', () => rowEl.classList.remove('over'));
+            rowEl.addEventListener('drop', e => {
+                e.preventDefault();
+                const target = rowEl.dataset.id;
+                if (!dragId || dragId === target) return;
+                const ids = waitingIds().filter(x => x !== dragId);
+                ids.splice(ids.indexOf(target), 0, dragId);
+                dragId = null;
+                postOrder(ids);
+            });
+        });
+    }
+
+    async function refreshQueue() {
+        let data;
+        try { data = await (await fetch('/api/queue')).json(); } catch { return; }
+        queueData = data;
+        const n = data.jobs.filter(j => j.status === 'running' || j.status === 'queued').length;
+        const badge = document.getElementById('queue-badge');
+        badge.textContent = n;
+        badge.style.display = n ? 'inline' : 'none';
+        if (queueOpen && dragId === null) renderQueue();
+    }
+
+    function showQueue() {
+        stopPlayer();
+        currentSeries = null;
+        queueOpen = true;
+        cameFromQueue = false;
+        ['library-view', 'episodes-view', 'detail-view'].forEach(id => document.getElementById(id).style.display = 'none');
+        document.getElementById('queue-view').style.display = 'block';
+        document.getElementById('back-btn').style.display = 'none';
+        document.getElementById('search').style.display = 'none';
+        document.getElementById('lib-tabs').style.display = 'flex';
+        document.getElementById('tab-movies').classList.remove('active');
+        document.getElementById('tab-tv').classList.remove('active');
+        document.getElementById('tab-queue').classList.add('active');
+        refreshQueue();
+        clearInterval(queueTimer);
+        queueTimer = setInterval(refreshQueue, 3000);
+    }
+
+    function leaveQueue() {
+        queueOpen = false;
+        document.getElementById('queue-view').style.display = 'none';
+        document.getElementById('tab-queue').classList.remove('active');
+        clearInterval(queueTimer);
+        queueTimer = setInterval(refreshQueue, 15000);
+    }
+
+    async function clearFinishedJobs() {
+        await fetch('/api/queue/clear-finished', { method: 'POST' });
+        refreshQueue();
+    }
+
+    async function openFromQueue(id, name) {
+        let ticks = 0, year = 0;
+        const known = movies.find(m => m.Id === id);
+        if (known) { ticks = known.RunTimeTicks || 0; year = known.ProductionYear || 0; }
+        else {
+            try { ticks = (await (await fetch(`/api/item/${id}`)).json()).RunTimeTicks || 0; } catch { /* shown without a runtime */ }
+        }
+        leaveQueue();
+        cameFromQueue = true;
+        openMovie(id, name, year, ticks);
+    }
+
+    /* ── Undo delete ── */
+    let trashItems = [];
+
+    async function refreshUndo() {
+        if (!currentItem) return;
+        const id = currentItem.id;
+        let items = [];
+        try { items = (await (await fetch(`/api/segments-trash/${id}`)).json()).Items || []; } catch { /* no undo shown */ }
+        if (!currentItem || currentItem.id !== id) return;
+        trashItems = items;
+        const row = document.getElementById('undo-row');
+        row.style.display = items.length ? 'flex' : 'none';
+        if (items.length) {
+            document.getElementById('undo-text').textContent =
+                'Brings back: ' + items[0].Label + (items.length > 1 ? ` (and ${items.length - 1} more deleted earlier)` : '');
+        }
+    }
+
+    async function undoDelete() {
+        if (!trashItems.length) return;
+        const res = await fetch(`/api/segments-trash/${trashItems[0].TrashId}/restore`, { method: 'POST' });
+        if (res.ok) toast('Restored ' + (await res.json()).Label + ' ✓');
+        else toast('Could not restore that one');
+        await loadSegments();
+    }
+
     /* ── Listen to the finished copy ──
        Asks the Mac to transcribe the built copy and report any listed word
        that is still audible in it. Shown only while a current copy exists. */
@@ -1722,7 +1982,7 @@
     async function startAudit() {
         if (!currentItem) return;
         document.getElementById('audit-btn').disabled = true;
-        try { await fetch(`/api/audit/${currentItem.id}`, { method: 'POST' }); }
+        try { await fetch(`/api/audit/${currentItem.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: currentItem.name }) }); }
         catch { toast('Could not reach the Clearfin server'); }
         refreshAudit();
     }
@@ -1826,6 +2086,8 @@
     }
 
     loadMovies();
+    refreshQueue();
+    queueTimer = setInterval(refreshQueue, 15000);
 </script>
 </body>
 </html>
