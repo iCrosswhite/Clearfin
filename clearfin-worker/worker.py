@@ -56,7 +56,9 @@ def load_patterns():
         if line.startswith("[") and line.endswith("]"):
             category = line[1:-1].strip().lower()
             continue
-        patterns.append((category, [re.compile(rf"^(?:{tok})$", re.I) for tok in line.split()]))
+        # An optional trailing apostrophe part, so "bitchin'", "shit's" and
+        # "damn'd" match: \w in the patterns doesn't cover the apostrophe.
+        patterns.append((category, [re.compile(rf"^(?:{tok})(?:'\w*)?$", re.I) for tok in line.split()]))
     return patterns
 
 
