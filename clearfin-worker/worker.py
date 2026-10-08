@@ -9,6 +9,8 @@ finds the words listed in profanity.txt, and sends them back as mutes.
 Nothing connects *to* this Mac: it only makes requests out, so it can sleep or
 change networks and simply resumes polling when it's back.
 """
+import bisect
+import difflib
 import json
 import os
 import re
@@ -20,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 import requests
+
+import subtitles
 
 SERVER = os.environ.get("CLEARFIN_SERVER", "http://10.0.4.44:8099").rstrip("/")
 HERE = Path(__file__).resolve().parent
@@ -242,6 +246,80 @@ def verify(item_id, audio, detections, base="process"):
     return detections
 
 
+# A subtitle find with no matching heard word is placed on the Whisper word
+# that sounds most like it (a mishearing such as "Dan" for "damn"), if there is one.
+SUB_WINDOW = 2.0
+SUB_ALIGN_MIN = 0.6
+
+
+def cross_check(words, detections, cues):
+    """
+    DECISION (2026-10): the scan and the finished-copy check share the same
+    ears, so a word Whisper mishears is missed by both. Subtitles are an
+    independent source. Reading them as if they were a second transcript:
+
+      - heard AND in the subtitles  -> confirmed (a doubtful find becomes sure)
+      - in the subtitles, not heard -> added; switched on if a heard word sounds
+        like it (so the timing is trustworthy), otherwise off for a person to place
+      - heard, not in the subtitles -> kept as is, labelled so it can be judged
+    Never switches anything off: the subtitles can only add protection.
+    """
+    pseudo = []
+    for ci, (start, end, text) in enumerate(cues):
+        tokens = text.split()
+        length = max(end - start, 0.3)
+        for k, token in enumerate(tokens):
+            pseudo.append({
+                "word": token, "start": start + length * k / len(tokens),
+                "end": start + length * (k + 1) / len(tokens), "seg": (0, ci), "p": 1.0, "cue": ci,
+            })
+    sub_hits = detect(pseudo)
+
+    cue_starts = [c[0] for c in cues]
+    def cue_at(t):
+        i = max(0, bisect.bisect_right(cue_starts, t) - 1)
+        return cues[i]
+
+    matched = set()
+    added = []
+    for s in sub_hits:
+        c_start, c_end, _ = cue_at(s["match_start"])
+        lo, hi = c_start - SUB_WINDOW, c_end + SUB_WINDOW
+        heard = [i for i, d in enumerate(detections) if d["category"] == s["category"] and lo <= d["match_start"] <= hi]
+        if heard:
+            for i in heard:
+                matched.add(i)
+                detections[i]["evidence"] = "both"
+                detections[i]["verified"] = True
+            continue
+
+        # Not heard as such: find the spoken word that sounds most like it.
+        target = normalise(s["word"].split()[0])
+        best, best_ratio = None, 0.0
+        for w in words:
+            if c_start - 1.0 <= w["start"] <= c_end + 1.0:
+                ratio = difflib.SequenceMatcher(None, normalise(w["word"]), target).ratio()
+                if ratio > best_ratio:
+                    best, best_ratio = w, ratio
+        if best is not None and best_ratio >= SUB_ALIGN_MIN:
+            s["match_start"] = best["start"]
+            s["start"] = max(0.0, best["start"] - PAD_BEFORE)
+            s["end"] = best["end"] + PAD_AFTER
+            s["verified"] = True
+        else:
+            s["start"] = max(0.0, s["start"] - 0.3)
+            s["end"] = s["end"] + 0.3
+            s["verified"] = False
+        s["evidence"] = "subtitles"
+        s["confidence"] = round(best_ratio, 2)
+        added.append(s)
+
+    for i, d in enumerate(detections):
+        if i not in matched and any(c[0] - SUB_WINDOW <= d["match_start"] <= c[1] + SUB_WINDOW for c in cues[max(0, bisect.bisect_right(cue_starts, d["match_start"]) - 3):bisect.bisect_right(cue_starts, d["match_start"]) + 3]):
+            d["evidence"] = "audio"
+    return detections + added
+
+
 def process(job):
     item_id, name = job["item_id"], job.get("name") or job["item_id"]
     log(f"Scanning {name}")
@@ -252,6 +330,17 @@ def process(job):
         size = download_audio(item_id, audio_path)
         log(f"  audio: {size / 1e6:.0f} MB")
 
+        cues = None
+        try:
+            cues = subtitles.load(
+                SERVER, item_id, (size - 44) / 32000,
+                lambda f, label: report(item_id, 2 + 6 * f, label),
+            )
+        except Exception as exc:
+            # A subtitle problem must never stop the scan itself.
+            log(f"  subtitles unavailable: {type(exc).__name__}: {exc}")
+        log(f"  subtitles: {len(cues)} lines" if cues else "  subtitles: none")
+
         started = time.time()
         words, audio = transcribe(item_id, audio_path)
         log(f"  transcribed {len(words)} words in {time.time() - started:.0f}s")
@@ -261,6 +350,17 @@ def process(job):
         log(f"  {len(detections)} candidates; double-checking")
         detections = verify(item_id, audio, detections)
         log(f"  {sum(1 for d in detections if d['verified'])} confirmed, {sum(1 for d in detections if not d['verified'])} unverified")
+
+        if cues:
+            before = len(detections)
+            try:
+                detections = cross_check(words, detections, cues)
+            except Exception as exc:
+                # The subtitles only ever add to the scan; never lose the scan over them.
+                log(f"  subtitle cross-check failed: {type(exc).__name__}: {exc}")
+            log(f"  subtitles: {sum(1 for d in detections if d.get('evidence') == 'both')} agree, "
+                f"{len(detections) - before} added from subtitles, "
+                f"{sum(1 for d in detections if d.get('evidence') == 'audio')} not in subtitles")
 
     for d in detections:
         d.pop("match_start", None)

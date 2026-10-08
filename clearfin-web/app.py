@@ -112,6 +112,12 @@ def init_db():
             conn.execute("ALTER TABLE segments ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
         if "confidence" not in cols:
             conn.execute("ALTER TABLE segments ADD COLUMN confidence REAL")
+        # Where a scan find was corroborated: NULL = heard in the audio only (no
+        # subtitles to compare), 'both' = heard and in the subtitles, 'subtitles'
+        # = in the subtitles but not clearly heard, 'audio' = heard but the
+        # subtitles at that moment don't contain it.
+        if "evidence" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN evidence TEXT")
 
         # When each filtered copy was last built, played or downloaded; drives
         # the automatic cleanup (see run_cleanup).
@@ -717,7 +723,7 @@ def get_segments(item_id):
     include_all = request.args.get("all") == "1"
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category, verified, confidence "
+            "SELECT id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category, verified, confidence, evidence "
             "FROM segments WHERE item_id = ? "
             + ("" if include_all else "AND enabled = 1 ")
             + "ORDER BY start_ticks",
@@ -737,6 +743,7 @@ def get_segments(item_id):
             "Category": row["category"],
             "Verified": bool(row["verified"]),
             "Confidence": row["confidence"],
+            "Evidence": row["evidence"],
         }
         for row in rows
     ]
@@ -896,8 +903,8 @@ def process_complete(item_id):
             category = d.get("category") or "profanity"
             verified = 0 if d.get("verified") is False else 1
             conn.execute(
-                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category, verified, confidence) "
-                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO segments (id, item_id, type, start_ticks, end_ticks, source, note, enabled, quote, category, verified, confidence, evidence) "
+                "VALUES (?, ?, 'Commercial', ?, ?, 'auto', ?, ?, ?, ?, ?, ?, ?)",
                 (
                     str(uuid.uuid4()), item_id, start, end,
                     str(d.get("word", ""))[:60],
@@ -906,6 +913,7 @@ def process_complete(item_id):
                     category,
                     verified,
                     d.get("verify_confidence"),
+                    d.get("evidence") if d.get("evidence") in ("both", "subtitles", "audio") else None,
                 ),
             )
             added += 1
@@ -927,6 +935,74 @@ def set_segment_enabled(segment_id):
         cur = conn.execute("UPDATE segments SET enabled = ? WHERE id = ?", (enabled, segment_id))
         conn.commit()
     return ("", 204) if cur.rowcount else (jsonify({"error": "segment not found"}), 404)
+
+
+# Subtitle formats that are pictures rather than text; the Mac reads them with OCR.
+BITMAP_SUBTITLES = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
+
+
+@app.route("/api/process/<item_id>/subtitles", methods=["GET"])
+def process_subtitles(item_id):
+    """
+    Streams the movie's English subtitles for cross-checking the scan: a .sup
+    (picture subtitles, as on Blu-rays) or .srt (text). 404 if it has none.
+    """
+    try:
+        local_path, _ = jellyfin_item_info(item_id)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not os.path.exists(local_path):
+        return jsonify({"error": "source not found"}), 404
+
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+         "stream=index,codec_name:stream_tags=language,title:stream_disposition=forced",
+         "-of", "json", local_path],
+        capture_output=True, text=True, timeout=120,
+    )
+    try:
+        streams = json.loads(probe.stdout or "{}").get("streams", [])
+    except ValueError:
+        streams = []
+    # The first full English track: not a forced-only one (foreign-dialogue signs).
+    english = [
+        (n, s) for n, s in enumerate(streams)
+        if (s.get("tags", {}).get("language") or "eng").lower() in ("eng", "en")
+        and not s.get("disposition", {}).get("forced")
+    ]
+    if not english:
+        return jsonify({"error": "no subtitles"}), 404
+    position, stream = english[0]
+    codec = stream.get("codec_name", "")
+
+    if codec in BITMAP_SUBTITLES:
+        out_args, kind = ["-c:s", "copy", "-f", "sup"], "sup"
+    else:
+        out_args, kind = ["-c:s", "srt", "-f", "srt"], "srt"
+
+    proc = subprocess.Popen(
+        # -copyts keeps the track's own clock. Without it ffmpeg shifts a lone
+        # subtitle stream so its first line is at 0:00, putting every line
+        # early by however long the film runs before the first one (56 s on
+        # The Sandlot), and breaking any comparison with the audio.
+        ["ffmpeg", "-nostdin", "-v", "error", "-copyts", "-i", local_path, "-map", f"0:s:{position}", *out_args, "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    def generate():
+        try:
+            while True:
+                chunk = proc.stdout.read(1 << 20)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+    return Response(generate(), mimetype="application/octet-stream",
+                    headers={"X-Subtitle-Kind": kind, "X-Subtitle-Codec": codec})
 
 
 @app.route("/api/process/<item_id>/audio", methods=["GET"])

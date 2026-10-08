@@ -9,6 +9,9 @@ if ! command -v uv >/dev/null; then brew install uv; fi
 [ -d .venv ] || uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python mlx-whisper requests
 
+# Reads picture subtitles (Blu-ray) using Apple's built-in text recognition.
+swiftc -O ocr/ocr.swift -o ocr/ocr
+
 PLIST="$HOME/Library/LaunchAgents/com.clearfin.worker.plist"
 cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
