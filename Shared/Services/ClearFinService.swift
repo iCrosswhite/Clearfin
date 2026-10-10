@@ -237,6 +237,13 @@ enum ClearFinService {
     struct BuildProgress: Equatable, Sendable {
         let percent: Int
         let label: String
+
+        /// Replaces the usual "please wait while your filtered movie loads"
+        /// heading (used for the "ready in N minutes" wait).
+        var title: String?
+
+        /// Offers a way to stop waiting and play anyway.
+        var canStartNow = false
     }
 
     private struct ProgressResponse: Decodable, Sendable {

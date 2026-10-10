@@ -174,6 +174,10 @@ final class MediaPlayerManager: ViewModel {
     @Published
     var clearFinBuildProgress: ClearFinService.BuildProgress? = nil
 
+    /// Set by the "start now anyway" button while waiting for a slow
+    /// connection to download ahead (see `ClearFinPrefetch`).
+    var clearFinStartNowRequested = false
+
     /// Presents the filtered-vs-original choice and suspends until the user
     /// picks. Returns `true` for filtered, `false` for original.
     func requestClearFinFilterChoice(title: String) async -> Bool {

@@ -6,6 +6,7 @@
 // Copyright (c) 2026 Jellyfin & Jellyfin Contributors
 //
 
+import Combine
 import Defaults
 import JellyfinAPI
 import SwiftUI
@@ -36,6 +37,16 @@ extension VideoPlayer.PlaybackControls {
 
         @State
         private var sliderSize: CGSize = .zero
+
+        /// How much of the movie is downloaded ahead of the playhead (0...1),
+        /// drawn behind the played part of the bar.
+        @State
+        private var bufferedFraction: Double?
+
+        private var bufferedPublisher: AnyPublisher<Duration, Never> {
+            (manager.proxy as? AVMediaPlayerProxy)?.bufferedSeconds.$value.eraseToAnyPublisher()
+                ?? Just(Duration.zero).eraseToAnyPublisher()
+        }
 
         @Toaster
         private var toaster: ToastProxy
@@ -158,6 +169,7 @@ extension VideoPlayer.PlaybackControls {
                     view
                 }
             }
+            .environment(\.playbackBufferedProgress, bufferedFraction)
             .frame(height: sliderHeight)
             .trackingSize($sliderSize)
             .foregroundStyle(manager.state == .loadingItem ? .gray : .primary)
@@ -195,6 +207,10 @@ extension VideoPlayer.PlaybackControls {
                     SplitTimeStamp()
                         .foregroundStyle(.white, Color.lightGray)
                 }
+            }
+            .onReceive(bufferedPublisher) { buffered in
+                guard let total = manager.item.runtime?.seconds, total > 0 else { return }
+                bufferedFraction = buffered > .zero ? clamp(buffered.seconds / total, min: 0, max: 1) : nil
             }
             .focused($isFocused)
             .foregroundStyle(Color.white.opacity(0.75))

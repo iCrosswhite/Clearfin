@@ -19,6 +19,7 @@ import SwiftUI
 struct ClearFinBuildProgressView: View {
 
     let progress: ClearFinService.BuildProgress
+    var onStartNow: (() -> Void)?
 
     private var fraction: Double {
         Double(progress.percent) / 100
@@ -32,7 +33,7 @@ struct ClearFinBuildProgressView: View {
 
             VStack(spacing: 28) {
 
-                Text(L10n.clearFinLoadingFilteredMovie)
+                Text(progress.title ?? L10n.clearFinLoadingFilteredMovie)
                     .font(.title2)
                     .fontWeight(.semibold)
                     .multilineTextAlignment(.center)
@@ -68,6 +69,13 @@ struct ClearFinBuildProgressView: View {
                     .font(.caption)
                 }
                 .frame(maxWidth: 620)
+
+                #if os(iOS)
+                if progress.canStartNow, let onStartNow {
+                    Button("Start now anyway", action: onStartNow)
+                        .buttonStyle(.bordered)
+                }
+                #endif
             }
             .edgePadding()
         }

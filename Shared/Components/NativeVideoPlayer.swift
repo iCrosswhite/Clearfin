@@ -50,7 +50,9 @@ struct NativeVideoPlayer: View {
             // the manager has already reached `.playback` — the player view
             // exists, it just has nothing to show yet.
             if let progress = manager.clearFinBuildProgress {
-                ClearFinBuildProgressView(progress: progress)
+                ClearFinBuildProgressView(progress: progress) {
+                    manager.clearFinStartNowRequested = true
+                }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: manager.clearFinBuildProgress)

@@ -6,6 +6,7 @@
 // Copyright (c) 2026 Jellyfin & Jellyfin Contributors
 //
 
+import Combine
 import Defaults
 import JellyfinAPI
 import SwiftUI
@@ -36,6 +37,16 @@ extension VideoPlayer.PlaybackControls {
 
         @State
         private var sliderSize: CGSize = .zero
+
+        /// How much of the movie is downloaded ahead of the playhead (0...1),
+        /// drawn behind the played part of the bar.
+        @State
+        private var bufferedFraction: Double?
+
+        private var bufferedPublisher: AnyPublisher<Duration, Never> {
+            (manager.proxy as? AVMediaPlayerProxy)?.bufferedSeconds.$value.eraseToAnyPublisher()
+                ?? Just(Duration.zero).eraseToAnyPublisher()
+        }
 
         private var isScrubbing: Bool {
             get {
@@ -158,6 +169,7 @@ extension VideoPlayer.PlaybackControls {
                         }
                     }
                 }
+                .environment(\.playbackBufferedProgress, bufferedFraction)
                 .frame(maxWidth: sliderSize != .zero ? insetSliderWidth : .infinity)
                 .scaleEffect(x: isScrubbing ? xScale : 1, y: 1, anchor: .center)
                 .frame(height: isScrubbing ? 20 : 10)
@@ -184,6 +196,10 @@ extension VideoPlayer.PlaybackControls {
                 }
             }
             .frame(maxWidth: .infinity)
+            .onReceive(bufferedPublisher) { buffered in
+                let total = sliderTotal
+                bufferedFraction = buffered > .zero && total > 0 ? clamp(buffered.seconds / total, min: 0, max: 1) : nil
+            }
             .animation(.bouncy(duration: 0.4, extraBounce: 0.1), value: isScrubbing)
             .overlay(alignment: .topLeading) {
                 if isScrubbing, let previewImageProvider = manager.playbackItem?.previewImageProvider {

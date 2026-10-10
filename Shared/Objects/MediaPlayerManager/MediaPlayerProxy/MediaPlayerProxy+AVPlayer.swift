@@ -73,6 +73,12 @@ struct SegmentTimelineMap {
 class AVMediaPlayerProxy: VideoMediaPlayerProxy {
 
     let isBuffering: PublishedBox<Bool> = .init(initialValue: false)
+
+    /// How far ahead of the playhead the player has downloaded, in source-file
+    /// time (the same clock as the progress bar). Equal to the playhead when
+    /// nothing is buffered ahead. The playback bar draws this so a stall that
+    /// is about to happen is visible beforehand.
+    let bufferedSeconds: PublishedBox<Duration> = .init(initialValue: .zero)
     var isScrubbing: Binding<Bool> = .constant(false)
     var scrubbedSeconds: Binding<Duration> = .constant(.zero)
     var videoSize: PublishedBox<CGSize> = .init(initialValue: .zero)
@@ -85,6 +91,11 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
 //    private var rateObserver: NSKeyValueObservation!
     private var statusObserver: NSKeyValueObservation!
     private var timeControlStatusObserver: NSKeyValueObservation!
+    private var loadedTimeRangesObserver: NSKeyValueObservation?
+
+    /// Non-nil while a slow connection is being played from the on-device
+    /// copy (see `ClearFinPrefetch`). Removed when playback ends.
+    private var prefetchProxy: PrefetchProxy?
     private var timeObserver: Any!
     private var managerItemObserver: AnyCancellable?
     private var managerStateObserver: AnyCancellable?
@@ -176,6 +187,40 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
             }
 
             self.manager?.seconds = newSeconds
+            self.updateBuffered()
+        }
+    }
+
+    /// Reads how much of the current item is downloaded past the playhead.
+    private func updateBuffered() {
+        guard let item = player.currentItem else {
+            bufferedSeconds.value = .zero
+            return
+        }
+
+        let now = player.currentTime().seconds
+        guard now.isFinite else { return }
+
+        var end = now
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            if range.start.seconds - 0.5 <= now, now <= range.end.seconds + 0.5 {
+                end = max(end, range.end.seconds)
+            }
+        }
+
+        // When playing from the on-device copy, what's been downloaded ahead
+        // is far more than the player's own ~40 seconds; show that, and keep
+        // the downloader working just ahead of where the viewer is.
+        if let prefetchProxy, let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 {
+            let offset = Int64(Double(prefetchProxy.size) * min(max(now / duration, 0), 1))
+            prefetchProxy.setPlayhead(offset)
+            end = max(end, prefetchProxy.contiguousFraction(from: offset) * duration)
+        }
+
+        let source = skipMap?.toSource(end) ?? end
+        if abs(source - bufferedSeconds.value.seconds) > 0.5 {
+            bufferedSeconds.value = .seconds(source)
         }
     }
 
@@ -371,6 +416,27 @@ extension AVMediaPlayerProxy {
         skipMap = skips.isEmpty ? nil : SegmentTimelineMap(skips: skips)
         clearFinMode = .filteredNative
         manager?.logger.debug("ClearFin: playing server-filtered file with \(skips.count) cut(s) for profile '\(username ?? "unknown")'")
+
+        // On a connection too slow for the movie, download ahead first and
+        // play from the on-device copy; otherwise play straight from the server.
+        prefetchProxy?.stop()
+        prefetchProxy = nil
+
+        let sourceRuntime = item.baseItem.runtime?.seconds ?? 0
+        let removed = skips.reduce(0.0) { $0 + ($1.end - $1.start) }
+        let fileDuration = sourceRuntime - removed
+        let resume = max(0, (item.baseItem.startSeconds?.seconds ?? 0) - Double(Defaults[.VideoPlayer.resumeOffset]))
+        let startInFile = skipMap?.toComposition(resume) ?? resume
+
+        switch await ClearFinPrefetch.prepare(url: filteredURL, duration: fileDuration, start: startInFile, manager: manager) {
+        case .direct:
+            break
+        case let .prefetch(proxy):
+            prefetchProxy = proxy
+            return AVPlayerItem(asset: AVURLAsset(url: proxy.localURL))
+        case .cancelled:
+            break
+        }
         return AVPlayerItem(asset: AVURLAsset(url: filteredURL))
     }
 }
@@ -398,6 +464,12 @@ extension AVMediaPlayerProxy {
             timeControlStatusObserver.invalidate()
             self.timeControlStatusObserver = nil
         }
+
+        loadedTimeRangesObserver?.invalidate()
+        loadedTimeRangesObserver = nil
+        bufferedSeconds.value = .zero
+        prefetchProxy?.stop()
+        prefetchProxy = nil
     }
 
     private func playNew(item: MediaPlayerItem) {
@@ -410,6 +482,13 @@ extension AVMediaPlayerProxy {
         let baseItem = item.baseItem
 
         let newAVPlayerItem = await makePlayerItem(for: item)
+
+        // The viewer may have closed the player during a long wait.
+        guard manager?.state != .stopped else {
+            prefetchProxy?.stop()
+            prefetchProxy = nil
+            return
+        }
         newAVPlayerItem.externalMetadata = baseItem.avMetadata
 
         // Chapters for the native player. `makePlayerItem` has just decided
@@ -444,6 +523,11 @@ extension AVMediaPlayerProxy {
         #endif
 
         player.replaceCurrentItem(with: newAVPlayerItem)
+
+        loadedTimeRangesObserver?.invalidate()
+        loadedTimeRangesObserver = player.observe(\.currentItem?.loadedTimeRanges, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateBuffered() }
+        }
 
         // TODO: protect against paused
 //        rateObserver = player.observe(\.rate, options: [.new, .initial]) { _, value in

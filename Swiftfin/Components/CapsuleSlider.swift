@@ -36,6 +36,9 @@ struct CapsuleSlider<Value: BinaryFloatingPoint>: View {
     @State
     private var needsToSetTranslationStartState: Bool = true
 
+    @Environment(\.playbackBufferedProgress)
+    private var bufferedProgress
+
     private var gesturePadding: CGFloat
     private var onEditingChanged: (Bool) -> Void
     private let total: Value
@@ -108,7 +111,7 @@ struct CapsuleSlider<Value: BinaryFloatingPoint>: View {
 
     var body: some View {
         ProgressView(value: resolvedValue, total: total)
-            .progressViewStyle(.playback)
+            .progressViewStyle(.playback.secondaryProgress(bufferedProgress))
             .overlay {
                 Color.clear
                     .frame(height: gestureHeight)

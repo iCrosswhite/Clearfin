@@ -63,6 +63,9 @@ private struct VideoPlayerSliderContent: SliderContentView {
     @EnvironmentObject
     var sliderState: SliderContainerState<Double>
 
+    @Environment(\.playbackBufferedProgress)
+    private var bufferedProgress
+
     private let tickWidth: CGFloat = 3
 
     private var activeColor: Color {
@@ -145,6 +148,11 @@ private struct VideoPlayerSliderContent: SliderContentView {
             ZStack(alignment: .leading) {
                 Rectangle()
                     .fill(activeColor.opacity(0.2))
+
+                if let bufferedProgress, bufferedProgress > 0 {
+                    progressSegment(progress: bufferedProgress, in: proxy.size)
+                        .foregroundStyle(activeColor.opacity(0.32))
+                }
 
                 if sliderState.isFocused, let pendingProgress {
                     progressSegment(progress: pendingProgress, in: proxy.size)
