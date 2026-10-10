@@ -140,6 +140,15 @@ def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        # iPhones that get "an Apple TV started watching" notifications.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS push_devices (
+                token      TEXT PRIMARY KEY,
+                env        TEXT NOT NULL DEFAULT 'sandbox',
+                created_at REAL NOT NULL,
+                last_seen  REAL NOT NULL
+            )
+        """)
         # Order in the scan queue (lower runs first); NULL means "by created_at".
         pcols = {r["name"] for r in conn.execute("PRAGMA table_info(process_jobs)")}
         if "priority" not in pcols:
@@ -1412,6 +1421,237 @@ def trash_restore(trash_id):
     return jsonify({"Id": seg["id"], "Label": _trash_label(row)})
 
 
+# ── "An Apple TV is watching…" notifications ──────────────────────────────────
+#
+# DECISION (2026-10): the server watches Jellyfin's list of active sessions
+# and, when an Apple TV starts a movie or moves to another one, sends a push
+# notification to the phone(s) registered by the Clearfin app. Real Apple push
+# (APNs) needs a key from the developer account: drop the downloaded
+# AuthKey_XXXXXXXXXX.p8 into /data/apns (the key id is in the file name) and
+# it's picked up automatically. Until then notifications are logged only.
+
+APNS_DIR = Path("/data/apns")
+APNS_TEAM_ID = os.environ.get("APNS_TEAM_ID", "6N8WGEJ6TL")
+APNS_TOPIC = os.environ.get("APNS_TOPIC", "com.crosswhite.clearfin")
+# Sessions whose app name contains one of these count as "an Apple TV".
+NOTIFY_CLIENTS = [c.strip().lower() for c in os.environ.get("CLEARFIN_NOTIFY_CLIENTS", "tvos").split(",") if c.strip()]
+SESSION_POLL_SECONDS = 5
+# A session has to be idle this long before the same movie counts as "started" again.
+SESSION_FORGET_SECONDS = 90
+
+_apns_lock = threading.Lock()
+_apns_state = {"jwt": None, "jwt_made": 0.0, "client": None}
+_push_log = collections.deque(maxlen=20)
+
+
+def apns_key():
+    """(key_id, private_key_pem) from the first AuthKey_*.p8 in /data/apns, or None."""
+    try:
+        for path in sorted(APNS_DIR.glob("AuthKey_*.p8")):
+            return path.stem.replace("AuthKey_", ""), path.read_text()
+    except OSError:
+        pass
+    return None
+
+
+def _apns_jwt(key_id, pem):
+    import jwt  # PyJWT
+
+    now = time.time()
+    with _apns_lock:
+        # Apple wants a token refreshed between every 20 and 60 minutes.
+        if _apns_state["jwt"] is None or now - _apns_state["jwt_made"] > 40 * 60:
+            _apns_state["jwt"] = jwt.encode(
+                {"iss": APNS_TEAM_ID, "iat": int(now)}, pem, algorithm="ES256", headers={"kid": key_id}
+            )
+            _apns_state["jwt_made"] = now
+        return _apns_state["jwt"]
+
+
+def _apns_client():
+    import httpx
+
+    with _apns_lock:
+        if _apns_state["client"] is None:
+            _apns_state["client"] = httpx.Client(http2=True, timeout=10)
+        return _apns_state["client"]
+
+
+def send_push(title, body):
+    """Sends one notification to every registered phone. Returns how many accepted it."""
+    key = apns_key()
+    with get_db() as conn:
+        devices = conn.execute("SELECT token, env FROM push_devices").fetchall()
+
+    entry = {"time": time.time(), "title": title, "body": body, "devices": len(devices), "sent": 0, "note": ""}
+    _push_log.appendleft(entry)
+    print(f"[ClearFin] notify: {title} — {body} ({len(devices)} device(s))", flush=True)
+
+    if key is None:
+        entry["note"] = "no APNs key in /data/apns yet"
+        return 0
+    if not devices:
+        entry["note"] = "no phone registered"
+        return 0
+
+    key_id, pem = key
+    payload = {"aps": {"alert": {"title": title, "body": body}, "sound": "default", "thread-id": "clearfin-activity"}}
+    sent = 0
+    for device in devices:
+        # The token only works against the environment the app was signed for;
+        # try the remembered one first, then the other.
+        order = ["sandbox", "production"] if device["env"] != "production" else ["production", "sandbox"]
+        for env in order:
+            host = "api.sandbox.push.apple.com" if env == "sandbox" else "api.push.apple.com"
+            try:
+                response = _apns_client().post(
+                    f"https://{host}/3/device/{device['token']}",
+                    json=payload,
+                    headers={
+                        "authorization": f"bearer {_apns_jwt(key_id, pem)}",
+                        "apns-topic": APNS_TOPIC,
+                        "apns-push-type": "alert",
+                        "apns-priority": "10",
+                    },
+                )
+            except Exception as exc:
+                entry["note"] = f"{type(exc).__name__}: {exc}"[:200]
+                break
+            if response.status_code == 200:
+                sent += 1
+                if env != device["env"]:
+                    with get_db() as conn:
+                        conn.execute("UPDATE push_devices SET env = ? WHERE token = ?", (env, device["token"]))
+                        conn.commit()
+                break
+            reason = ""
+            try:
+                reason = response.json().get("reason", "")
+            except Exception:
+                pass
+            entry["note"] = f"{env}: {response.status_code} {reason}"[:200]
+            if response.status_code == 410 or reason == "Unregistered":
+                with get_db() as conn:
+                    conn.execute("DELETE FROM push_devices WHERE token = ?", (device["token"],))
+                    conn.commit()
+                break
+            if reason in ("BadDeviceToken", "DeviceTokenNotForTopic"):
+                continue            # probably the other environment
+            break
+    entry["sent"] = sent
+    return sent
+
+
+def _watching_title(item):
+    name = item.get("Name") or "something"
+    if item.get("Type") == "Episode" and item.get("SeriesName"):
+        season, number = item.get("ParentIndexNumber"), item.get("IndexNumber")
+        tag = f" (S{season} E{number})" if season is not None and number is not None else ""
+        return f"{item['SeriesName']}: {name}{tag}"
+    return name
+
+
+def _device_label(name):
+    name = (name or "An Apple TV").strip()
+    return name if "tv" in name.lower() else f"{name} Apple TV"
+
+
+_session_seen = {}      # DeviceId -> {"item": id, "gone_since": time or None}
+_session_primed = False
+
+
+def check_sessions():
+    """One look at Jellyfin: notify for any Apple TV that started or changed what it's watching."""
+    global _session_primed
+    r = requests.get(
+        f"{JELLYFIN_URL}/Sessions", headers=jf_headers(), params={"ActiveWithinSeconds": 60}, timeout=8
+    )
+    r.raise_for_status()
+    now = time.time()
+    playing_now = set()
+
+    for session in r.json():
+        client = (session.get("Client") or "").lower()
+        item = session.get("NowPlayingItem")
+        if not item or not any(c in client for c in NOTIFY_CLIENTS):
+            continue
+        device = session.get("DeviceId") or session.get("Id")
+        playing_now.add(device)
+        seen = _session_seen.get(device)
+        if seen is not None and seen["item"] == item.get("Id"):
+            seen["gone_since"] = None
+            continue
+        _session_seen[device] = {"item": item.get("Id"), "gone_since": None}
+        # The first look after a restart only learns what is already playing;
+        # it must not announce a movie that started an hour ago.
+        if _session_primed:
+            send_push("Clearfin", f"{_device_label(session.get('DeviceName'))} is watching {_watching_title(item)}")
+
+    for device, seen in list(_session_seen.items()):
+        if device in playing_now:
+            continue
+        seen["gone_since"] = seen["gone_since"] or now
+        if now - seen["gone_since"] > SESSION_FORGET_SECONDS:
+            del _session_seen[device]
+    _session_primed = True
+
+
+def _session_watcher():
+    while True:
+        try:
+            check_sessions()
+        except Exception as exc:
+            print(f"[ClearFin] session check failed: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(SESSION_POLL_SECONDS)
+
+
+@app.route("/api/push/register", methods=["POST"])
+def push_register():
+    body = request.json or {}
+    token = str(body.get("token", "")).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{32,200}", token):
+        return jsonify({"error": "bad token"}), 400
+    env = "production" if body.get("env") == "production" else "sandbox"
+    now = time.time()
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO push_devices (token, env, created_at, last_seen) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(token) DO UPDATE SET env = excluded.env, last_seen = excluded.last_seen",
+            (token, env, now, now),
+        )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/push/unregister", methods=["POST"])
+def push_unregister():
+    token = str((request.json or {}).get("token", "")).strip().lower()
+    with get_db() as conn:
+        conn.execute("DELETE FROM push_devices WHERE token = ?", (token,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/push/status", methods=["GET"])
+def push_status():
+    key = apns_key()
+    with get_db() as conn:
+        devices = conn.execute("SELECT count(*) FROM push_devices").fetchone()[0]
+    return jsonify({
+        "key_present": key is not None,
+        "key_id": key[0] if key else None,
+        "devices": devices,
+        "watching": [c for c in NOTIFY_CLIENTS],
+        "recent": list(_push_log),
+    })
+
+
+@app.route("/api/push/test", methods=["POST"])
+def push_test():
+    sent = send_push("Clearfin", "Test notification — this is how Apple TV activity will look.")
+    return jsonify({"sent": sent, "recent": list(_push_log)[:1]})
+
+
 @app.route("/api/segments-summary", methods=["GET"])
 def segments_summary():
     """Item IDs that have at least one segment.
@@ -1903,6 +2143,7 @@ def _cleanup_loop():
 def start_background_threads():
     threading.Thread(target=_build_worker, daemon=True).start()
     threading.Thread(target=_cleanup_loop, daemon=True).start()
+    threading.Thread(target=_session_watcher, daemon=True).start()
 
 
 if __name__ == "__main__":

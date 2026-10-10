@@ -7,9 +7,10 @@
 //
 
 import UIKit
+import UserNotifications
 
 /// Exists only so iOS can wake the app when a background download finishes.
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
 
     func application(
         _ application: UIApplication,
@@ -18,7 +19,31 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // A movie being downloaded ahead for a slow connection leaves its
         // copy on disk if the app was killed mid-movie; clear it out.
         PrefetchProxy.clearStaleFiles()
+
+        // "An Apple TV is watching …" notifications.
+        UNUserNotificationCenter.current().delegate = self
+        PushRegistration.start()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { await PushRegistration.sync() }
+        }
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistration.didReceive(deviceToken: deviceToken)
+    }
+
+    /// Show the banner even when the app is open.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
     }
 
     func application(
