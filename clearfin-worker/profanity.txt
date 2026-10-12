@@ -45,6 +45,7 @@ bra|bras|brassiere|brassieres
 boudoir
 stripper|strippers|striptease
 foreplay
+dildo|dildos|dildoes
 strip club
 
 # S&M and kink ("S&M" is heard as "S and M" or "S&M"; punctuation is ignored)
