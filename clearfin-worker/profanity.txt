@@ -47,6 +47,31 @@ stripper|strippers|striptease
 foreplay
 dildo|dildos|dildoes
 penis|penises
+vagina|vaginas|vaginal|vag
+titties|titty|tittie|titties|boobies
+taint
+clit|clits|clitoris
+coochie|cooch
+vulva
+scrotum
+testicle|testicles
+schlong
+peen
+prick|pricks
+boner|boners
+hardons?
+cum|cums|cumming|cumshots?
+jizz
+blowjobs?|handjobs?
+blow jobs?
+hand jobs?
+jerk(s|ed|ing)? off
+wank|wanks|wanker|wankers|wanking
+anal|anus|anuses
+butthole|buttholes
+arse|arses|arsehole|arseholes
+bollocks
+tosser|tossers
 vibrator|vibrators
 masturbat\w*
 erection|erections
