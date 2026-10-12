@@ -29,6 +29,8 @@ dick|dicks|dickhead\w*
 tits?
 boob|boobs
 orgy|orgies
+porn|porno|pornography|pornographic
+looking at porn|porno|pornography
 
 # mild (these were muted by hand on Ant-Man, so included)
 damn\w*
