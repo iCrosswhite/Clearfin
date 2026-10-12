@@ -927,7 +927,7 @@ def process_complete(item_id):
     Never deletes or changes anything already there. A re-scan only adds
     detections that don't overlap an existing segment, so switches the user
     has flipped and times they've nudged are safe. Profanity starts switched
-    on; deity references and unverified finds start switched off — they're
+    on; deity references, [optional] words and unverified finds start switched off — they're
     flagged for a decision rather than muted by default.
     """
     body = request.json or {}
@@ -954,7 +954,7 @@ def process_complete(item_id):
                 (
                     str(uuid.uuid4()), item_id, start, end,
                     str(d.get("word", ""))[:60],
-                    0 if (category == "deity" or not verified) else 1,
+                    0 if (category in ("deity", "optional") or not verified) else 1,
                     str(d.get("quote", ""))[:400] or None,
                     category,
                     verified,

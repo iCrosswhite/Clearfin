@@ -321,6 +321,7 @@
         .badge-subs-only { background: rgba(62,107,150,0.3); color: #8fb4d9; }
         .badge-notsubs { background: rgba(255,255,255,0.08); color: var(--text-secondary); }
         .badge-deity { background: rgba(167,139,250,0.18); color: #c4b5fd; }
+        .badge-optional { background: rgba(251,191,36,0.16); color: #fcd34d; }
         .seg-main { flex: 1; min-width: 0; }
         .seg-top { display: flex; align-items: center; gap: 10px; }
         .seg-quote {
@@ -1026,7 +1027,7 @@
             const auto = s.Source === 'auto';
             const on = s.Enabled !== false;
             const badges = `<span class="badge ${mute ? 'badge-mute' : 'badge-skip'}">${mute ? 'MUTE' : 'SKIP'}</span>` +
-                (auto ? `<span class="badge ${s.Category === 'deity' ? 'badge-deity' : 'badge-auto'}" title="Found by the automatic scan">${s.Category === 'deity' ? 'DEITY' : 'AUTO'}</span>` : '') +
+                (auto ? `<span class="badge ${s.Category === 'deity' ? 'badge-deity' : s.Category === 'optional' ? 'badge-optional' : 'badge-auto'}" title="${s.Category === 'optional' ? 'A word that is sometimes crude and often ordinary. Left in until you switch it on.' : 'Found by the automatic scan'}">${s.Category === 'deity' ? 'DEITY' : s.Category === 'optional' ? 'OPTIONAL' : 'AUTO'}</span>` : '') +
                 (auto && s.Verified === false ? '<span class="badge badge-unverified" title="Heard once, but not confirmed on a second listen — it may not actually be spoken. Listen to it before switching on.">UNVERIFIED</span>' : '') +
                 (auto && s.Evidence === 'both' ? '<span class="badge badge-subs" title="Heard in the audio and found in the subtitles.">IN SUBTITLES</span>' : '') +
                 (auto && s.Evidence === 'subtitles' ? '<span class="badge badge-subs-only" title="The subtitles contain this word but it was not clearly heard. Check the time before switching on.">FROM SUBTITLES</span>' : '') +

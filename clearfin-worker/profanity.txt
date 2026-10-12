@@ -4,9 +4,9 @@
 # starting with # are ignored. Edit freely — the worker re-reads this file for
 # every movie, no restart needed.
 #
-# Two sections. Anything under [profanity] starts switched ON (censored);
-# anything under [deity] starts switched OFF (flagged, left in until you
-# decide). Left out on purpose: crap, suck, idiot, stupid.
+# Three sections. Anything under [profanity] starts switched ON (censored);
+# anything under [deity] or [optional] starts switched OFF (flagged, left in
+# until you decide). Left out on purpose: crap, suck, idiot, stupid.
 
 [profanity]
 
@@ -105,3 +105,13 @@ good lord
 dear lord
 oh lord
 lord almighty
+
+[optional]
+# Words that are sometimes crude and often ordinary (sports, names, food).
+# Flagged for a decision, never muted automatically.
+balls
+nuts
+wang
+johnson
+weiner|wiener|weiners|wieners
+nipple|nipples
