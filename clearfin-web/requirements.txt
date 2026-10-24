@@ -2,3 +2,4 @@ flask==3.0.3
 requests==2.32.3
 httpx[http2]==0.27.2
 PyJWT[crypto]==2.9.0
+numpy==2.1.3

@@ -12,22 +12,33 @@ import Foundation
 import ImageIO
 import Vision
 
-func recognise(_ path: String) -> String {
+func recognise(_ path: String) -> (text: String, lines: [[String: Any]]) {
     guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return "" }
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return ("", []) }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
     request.usesLanguageCorrection = true
     let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    do { try handler.perform([request]) } catch { return "" }
+    do { try handler.perform([request]) } catch { return ("", []) }
     let observations = (request.results ?? []).sorted { $0.boundingBox.minY > $1.boundingBox.minY }
-    return observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    var lines: [[String: Any]] = []
+    for observation in observations {
+        guard let candidate = observation.topCandidates(1).first else { continue }
+        lines.append([
+            "t": candidate.string,
+            "c": Double(candidate.confidence),
+            "x": Double(observation.boundingBox.midX),
+            "h": Double(observation.boundingBox.height),
+            "w": Double(observation.boundingBox.width),
+        ])
+    }
+    return (lines.compactMap { $0["t"] as? String }.joined(separator: " "), lines)
 }
 
 for path in CommandLine.arguments.dropFirst() {
-    let text = recognise(path)
-    let object: [String: String] = ["file": path, "text": text]
+    let result = recognise(path)
+    let object: [String: Any] = ["file": path, "text": result.text, "lines": result.lines.count, "items": result.lines]
     if let data = try? JSONSerialization.data(withJSONObject: object),
        let line = String(data: data, encoding: .utf8)
     {

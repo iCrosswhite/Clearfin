@@ -217,6 +217,67 @@ enum ClearFinService {
     /// and when the server can't be reached — callers that need to
     /// distinguish "nothing flagged" from "couldn't ask" must use
     /// `prepareFilteredCopy` instead, which throws.
+    /// A stretch the viewer can jump over with a "Skip Intro" or "Skip
+    /// Credits" button. Only an offer: nothing is cut or muted.
+    struct SkipOffer: Decodable, Sendable, Equatable {
+
+        let id: String
+        let kind: String
+        let startTicks: Int64
+        let endTicks: Int64
+        let note: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id"
+            case kind = "Kind"
+            case startTicks = "StartTicks"
+            case endTicks = "EndTicks"
+            case note = "Note"
+        }
+
+        var startSeconds: Double {
+            Double(startTicks) / 10_000_000
+        }
+
+        var endSeconds: Double {
+            Double(endTicks) / 10_000_000
+        }
+
+        /// The words on the button.
+        var title: String {
+            switch kind {
+            case "credits": "Skip Credits"
+            default: note?.lowercased().contains("opening") == true ? "Skip Opening Credits" : "Skip Intro"
+            }
+        }
+    }
+
+    private struct SkipOfferResponse: Decodable, Sendable {
+
+        let items: [SkipOffer]
+
+        enum CodingKeys: String, CodingKey {
+            case items = "Items"
+        }
+    }
+
+    /// The skip buttons on offer for an item. Empty when there are none or
+    /// the server can't be reached; playback never waits on this.
+    static func skipOffers(itemID: String?) async -> [SkipOffer] {
+        guard let itemID, itemID.isNotEmpty,
+              let url = URL(string: "\(baseURLString)/api/skip-offers/\(itemID)")
+        else { return [] }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = segmentsTimeout
+
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let decoded = try? JSONDecoder().decode(SkipOfferResponse.self, from: data)
+        else { return [] }
+
+        return decoded.items.sorted { $0.startTicks < $1.startTicks }
+    }
+
     static func segments(itemID: String?) async -> [Segment] {
         guard let itemID, itemID.isNotEmpty,
               let url = URL(string: "\(baseURLString)/api/segments/\(itemID)")

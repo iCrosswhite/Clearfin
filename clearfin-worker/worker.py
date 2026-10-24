@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
+import credits
 import subtitles
 
 # The server's home-network address first, then its Tailscale address, so the
@@ -413,6 +414,21 @@ def audit(job):
     log(f"  reported {len(hits)}")
 
 
+def credits_job(job):
+    """Finds the film's opening and closing credits and sends them back as skip offers."""
+    item_id = job["item_id"]
+    log(f"Reading the credits of {job.get('name') or item_id}")
+
+    def report_progress(percent, label):
+        if not report(item_id, percent, label, "credits"):
+            raise RuntimeError("cancelled")
+
+    offers = credits.analyse(SERVER, item_id, report_progress)
+    log(f"  {len(offers)} skip region(s): " + ", ".join(f"{o['kind']} {o['start']:.0f}-{o['end']:.0f}s" for o in offers))
+    r = requests.post(f"{SERVER}/api/credits/{item_id}/complete", json={"offers": offers}, timeout=30)
+    r.raise_for_status()
+
+
 def run_job(job, base, handler):
     try:
         handler(job)
@@ -456,6 +472,10 @@ def main():
             r = requests.get(f"{SERVER}/api/audit-next", timeout=10)
             if r.status_code == 200:
                 run_job(r.json(), "audit", audit)
+                continue
+            r = requests.get(f"{SERVER}/api/credits-next", timeout=10)
+            if r.status_code == 200:
+                run_job(r.json(), "credits", credits_job)
                 continue
             failures = 0
         except requests.RequestException:

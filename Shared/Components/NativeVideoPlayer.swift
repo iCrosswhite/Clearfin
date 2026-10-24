@@ -7,6 +7,7 @@
 //
 
 import AVKit
+import Combine
 import FactoryKit
 import JellyfinAPI
 import Logging
@@ -49,6 +50,13 @@ struct NativeVideoPlayer: View {
             // sits outside the state switch because the build happens after
             // the manager has already reached `.playback` — the player view
             // exists, it just has nothing to show yet.
+            #if os(iOS)
+            // iPhone/iPad have no system skip button, so draw one over the video.
+            SkipOfferOverlay(offer: proxy.activeSkip) { offer in
+                proxy.skip(offer)
+            }
+            #endif
+
             if let progress = manager.clearFinBuildProgress {
                 ClearFinBuildProgressView(progress: progress) {
                     manager.clearFinStartNowRequested = true
@@ -107,6 +115,44 @@ struct NativeVideoPlayer: View {
     }
 }
 
+#if os(iOS)
+/// The "Skip Intro" / "Skip Credits" button, bottom-right, above the system
+/// controls. Visible only while the playhead is inside an offered stretch.
+private struct SkipOfferOverlay: View {
+
+    @ObservedObject
+    var offer: PublishedBox<ClearFinService.SkipOffer?>
+    let onSkip: (ClearFinService.SkipOffer) -> Void
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                if let current = offer.value {
+                    Button {
+                        onSkip(current)
+                    } label: {
+                        Label(current.title, systemImage: "forward.end.fill")
+                            .font(.headline)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
+                }
+            }
+            .padding(.trailing, 28)
+            .padding(.bottom, 96)
+        }
+        .animation(.easeInOut(duration: 0.25), value: offer.value?.id)
+    }
+}
+#endif
+
 extension NativeVideoPlayer {
 
     private struct NativeVideoPlayerView: PlatformViewControllerRepresentable {
@@ -123,6 +169,7 @@ extension NativeVideoPlayer {
     private class UINativeVideoPlayerViewController: AVPlayerViewController {
 
         private let proxy: AVMediaPlayerProxy
+        private var skipObserver: AnyCancellable?
 
         init(proxy: AVMediaPlayerProxy) {
             self.proxy = proxy
@@ -135,6 +182,24 @@ extension NativeVideoPlayer {
             player?.appliesMediaSelectionCriteriaAutomatically = false
             player?.usesExternalPlaybackWhileExternalScreenIsActive = true
             allowsPictureInPicturePlayback = true
+
+            #if os(tvOS)
+            // Apple TV has a system "Skip Intro" style button for exactly
+            // this; shown while the playhead is inside a skippable stretch.
+            skipObserver = proxy.activeSkip.$value
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] offer in
+                    guard let self else { return }
+                    guard let offer else {
+                        self.contextualActions = []
+                        return
+                    }
+                    let action = UIAction(title: offer.title, image: UIImage(systemName: "forward.end.fill")) { [weak self] _ in
+                        self?.proxy.skip(offer)
+                    }
+                    self.contextualActions = [action]
+                }
+            #endif
 
             #if !os(tvOS)
             updatesNowPlayingInfoCenter = false

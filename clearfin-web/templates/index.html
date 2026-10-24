@@ -221,6 +221,33 @@
         #copy-bar { height: 5px; background: var(--card); border-radius: 3px; margin-top: 12px; overflow: hidden; display: none; }
         #copy-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
 
+        /* ── Skip buttons ── */
+        #skip-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-bottom: 26px; }
+        #skip-head { display: flex; align-items: center; gap: 14px; }
+        #skip-find-btn {
+            flex: none; background: var(--card); color: var(--text); border: none; border-radius: 8px;
+            padding: 9px 16px; font-size: 0.85rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
+        #skip-find-btn:disabled { opacity: 0.5; cursor: default; }
+        #skip-note { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.4; }
+        #skip-list { margin-top: 12px; }
+        .skip-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--card); }
+        .skip-row.off { opacity: 0.55; }
+        .skip-row input.skip-time {
+            width: 96px; background: var(--card); border: 1px solid var(--border); color: var(--text);
+            border-radius: 6px; padding: 6px 8px; font-size: 0.82rem; font-family: 'SF Mono', 'Fira Code', monospace;
+        }
+        .skip-row .skip-meta { flex: 1; font-size: 0.74rem; color: var(--text-secondary); }
+        .badge-intro { background: rgba(62,107,150,0.3); color: #8fb4d9; }
+        .badge-credits { background: rgba(251,146,60,0.16); color: var(--mute); }
+        #skip-add { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--card); flex-wrap: wrap; }
+        #skip-add select, #skip-add input {
+            background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 6px;
+            padding: 6px 8px; font-size: 0.82rem; font-family: inherit;
+        }
+        #skip-add input { width: 96px; font-family: 'SF Mono', 'Fira Code', monospace; }
+        #skip-add button { background: var(--card); color: var(--text); border: none; border-radius: 6px; padding: 7px 14px; font-size: 0.8rem; font-weight: 700; font-family: inherit; cursor: pointer; }
+
         /* ── Queue ── */
         #queue-view { display: none; padding: 28px 24px; max-width: 820px; margin: 0 auto; }
         #queue-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
@@ -696,6 +723,21 @@
         <div id="process-bar"><div></div></div>
     </div>
 
+    <p class="section-label">Skip buttons</p>
+    <div id="skip-panel">
+        <div id="skip-head">
+            <button id="skip-find-btn" onclick="findSkips()">Find credits</button>
+            <span id="skip-note">Finds where the credits start and end so the apps can offer a Skip button. Nothing is cut or muted.</span>
+        </div>
+        <div id="skip-list"></div>
+        <div id="skip-add">
+            <select id="skip-add-kind"><option value="intro">Intro</option><option value="credits">Credits</option></select>
+            <input id="skip-add-start" placeholder="start  0:00:00.0">
+            <input id="skip-add-end" placeholder="end  0:00:27.0">
+            <button onclick="addSkip()">Add</button>
+        </div>
+    </div>
+
     <p class="section-label">Segments</p>
     <div id="undo-row">
         <button id="undo-btn" onclick="undoDelete()">↶ Undo delete</button>
@@ -969,6 +1011,8 @@
         setupPlayer(id);
 
         refreshProcess(id, null);
+        refreshSkips();
+        pollSkips();
         await loadSegments();
     }
 
@@ -1729,6 +1773,100 @@
         refreshCopy();
     }
 
+    /* ── Skip buttons ──
+       "Skip Intro" / "Skip Credits" offers the apps show during playback.
+       Detection fills them in; anything edited here is kept for good. */
+    let skipPollTimer = null;
+
+    async function refreshSkips() {
+        if (!currentItem) return;
+        const id = currentItem.id;
+        let items = [];
+        try { items = (await (await fetch(`/api/skip-offers/${id}?all=1`)).json()).Items || []; } catch { return; }
+        if (!currentItem || currentItem.id !== id) return;
+
+        const btn = document.getElementById('skip-find-btn');
+        btn.textContent = currentSeries ? 'Find intros for this whole show' : 'Find credits';
+        const list = document.getElementById('skip-list');
+        list.innerHTML = items.length ? items.map(o => `
+            <div class="skip-row ${o.Enabled ? '' : 'off'}" data-id="${o.Id}">
+                <span class="badge badge-${o.Kind}">${o.Kind === 'intro' ? 'INTRO' : 'CREDITS'}</span>
+                <input class="skip-time" data-field="start" value="${formatTicks(o.StartTicks)}">
+                <span>→</span>
+                <input class="skip-time" data-field="end" value="${formatTicks(o.EndTicks)}">
+                <span class="skip-meta">${o.Source === 'manual' ? 'set by hand' : 'found automatically' + (o.Confidence != null ? ' · ' + Math.round(o.Confidence * 100) + '%' : '')}${o.Note ? ' · ' + esc(o.Note) : ''}</span>
+                <label class="switch" title="On: the apps offer this button."><input type="checkbox" data-skip-toggle="${o.Id}" ${o.Enabled ? 'checked' : ''}><span class="track"></span></label>
+                <button class="seg-delete" data-skip-delete="${o.Id}" title="Remove">✕</button>
+            </div>`).join('') : '<div style="font-size:0.8rem;color:var(--text-secondary)">No skip buttons yet.</div>';
+
+        list.querySelectorAll('[data-skip-toggle]').forEach(el => el.onchange = async () => {
+            await fetch(`/api/skip-offers/${el.dataset.skipToggle}/enabled`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Enabled: el.checked }) });
+            refreshSkips();
+        });
+        list.querySelectorAll('[data-skip-delete]').forEach(el => el.onclick = async () => {
+            await fetch(`/api/skip-offers/${el.dataset.skipDelete}`, { method: 'DELETE' });
+            refreshSkips();
+        });
+        list.querySelectorAll('.skip-row').forEach(row => row.querySelectorAll('input.skip-time').forEach(input => input.onchange = async () => {
+            const o = items.find(x => x.Id === row.dataset.id);
+            const start = parseTime(row.querySelector('[data-field=start]').value);
+            const end = parseTime(row.querySelector('[data-field=end]').value);
+            if (isNaN(start) || isNaN(end) || end <= start) { toast('Those times don’t work — end must come after start'); refreshSkips(); return; }
+            await fetch(`/api/skip-offers/${o.Id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Kind: o.Kind, StartTicks: start, EndTicks: end }) });
+            toast('Skip button updated ✓');
+            refreshSkips();
+        }));
+    }
+
+    async function addSkip() {
+        const start = parseTime(document.getElementById('skip-add-start').value);
+        const end = parseTime(document.getElementById('skip-add-end').value);
+        if (isNaN(start) || isNaN(end) || end <= start) { toast('Enter a start and an end time (end after start)'); return; }
+        await fetch('/api/skip-offers', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ItemId: currentItem.id, Kind: document.getElementById('skip-add-kind').value, StartTicks: start, EndTicks: end }) });
+        document.getElementById('skip-add-start').value = '';
+        document.getElementById('skip-add-end').value = '';
+        refreshSkips();
+    }
+
+    async function findSkips() {
+        const btn = document.getElementById('skip-find-btn');
+        const note = document.getElementById('skip-note');
+        btn.disabled = true;
+        try {
+            if (currentSeries) {
+                await fetch(`/api/skip-detect/series/${currentSeries.Id}`, { method: 'POST' });
+                note.textContent = 'Listening for the theme tune in every episode of this show…';
+            } else {
+                await fetch(`/api/credits/${currentItem.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: currentItem.name }) });
+                note.textContent = 'Waiting for your Mac to read the credits…';
+            }
+        } catch { toast('Could not reach the Clearfin server'); btn.disabled = false; return; }
+        pollSkips();
+    }
+
+    async function pollSkips() {
+        clearTimeout(skipPollTimer);
+        if (!currentItem) return;
+        const btn = document.getElementById('skip-find-btn');
+        const note = document.getElementById('skip-note');
+        let st;
+        try {
+            st = await (await fetch(currentSeries ? `/api/skip-detect/series/${currentSeries.Id}` : `/api/credits/${currentItem.id}`)).json();
+        } catch { skipPollTimer = setTimeout(pollSkips, 5000); return; }
+        const running = st.state === 'running' || st.state === 'queued';
+        btn.disabled = running;
+        if (running) {
+            note.textContent = currentSeries ? `Listening… ${st.done || 0} of ${st.total || '?'} checked` : `${st.label || 'Working'} — ${st.percent || 0}%`;
+            skipPollTimer = setTimeout(pollSkips, 3000);
+        } else if (st.state === 'done') {
+            note.textContent = currentSeries ? `Done — ${st.found || 0} skip button(s) found across the show.` : `Done — ${st.found || 0} skip button(s) found.`;
+            refreshSkips();
+        } else if (st.state === 'error') {
+            note.textContent = 'That failed: ' + (st.error || 'unknown error');
+        }
+    }
+
     /* ── Queue ──
        Every scan the Mac has been asked to do, in the order it will do them.
        Waiting scans can be dragged (or nudged with the arrows) to reorder;
@@ -1736,6 +1874,12 @@
     let queueOpen = false, queueTimer = null, queueData = null, dragId = null, cameFromQueue = false;
 
     function queueNote(j) {
+        if (j.kind === 'credits') {
+            if (j.status === 'running') return `${j.label || 'Reading the credits'} — ${j.percent || 0}%`;
+            if (j.status === 'queued') return 'Waiting to read the credits';
+            if (j.status === 'error') return j.error || 'Reading the credits failed';
+            return `Done${j.found == null ? '' : ' — ' + j.found + ' skip button' + (j.found === 1 ? '' : 's') + ' found'}`;
+        }
         if (j.kind === 'listen') {
             if (j.status === 'running') return `${j.label || 'Listening'} — ${j.percent || 0}%`;
             if (j.status === 'queued') return 'Waiting to listen to the finished copy';
@@ -1763,6 +1907,7 @@
             const reorder = j.kind === 'scan' && j.status === 'queued';
             const idx = reorder ? waiting.findIndex(x => x.item_id === j.item_id) : -1;
             const tag = j.kind === 'listen' ? '<span class="q-tag">LISTEN</span>' :
+                j.kind === 'credits' ? '<span class="q-tag">CREDITS</span>' :
                 j.status === 'done' ? '<span class="q-tag done">DONE</span>' :
                 j.status === 'error' ? '<span class="q-tag error">FAILED</span>' : '';
             const bar = j.status === 'running' ? `<div class="q-bar"><div style="width:${j.percent || 0}%"></div></div>` : '';
@@ -1812,7 +1957,7 @@
         });
         list.querySelectorAll('[data-cancel]').forEach(el => el.onclick = async () => {
             if (el.dataset.running === 'true' && !confirm('Stop this scan? It will start over if you queue it again.')) return;
-            await fetch(el.dataset.kind === 'listen' ? `/api/audit/${el.dataset.cancel}` : `/api/process/${el.dataset.cancel}`, { method: 'DELETE' });
+            await fetch(el.dataset.kind === 'listen' ? `/api/audit/${el.dataset.cancel}` : el.dataset.kind === 'credits' ? `/api/credits/${el.dataset.cancel}` : `/api/process/${el.dataset.cancel}`, { method: 'DELETE' });
             refreshQueue();
         });
         list.querySelectorAll('[data-retry]').forEach(el => el.onclick = async () => {

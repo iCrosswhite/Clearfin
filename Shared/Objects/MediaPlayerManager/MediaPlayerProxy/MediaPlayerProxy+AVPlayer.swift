@@ -79,6 +79,11 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     /// nothing is buffered ahead. The playback bar draws this so a stall that
     /// is about to happen is visible beforehand.
     let bufferedSeconds: PublishedBox<Duration> = .init(initialValue: .zero)
+
+    /// The "Skip Intro" / "Skip Credits" offer that applies right now, if
+    /// playback is inside one. The player screen turns it into a button.
+    let activeSkip: PublishedBox<ClearFinService.SkipOffer?> = .init(initialValue: nil)
+    private var skipOffers: [ClearFinService.SkipOffer] = []
     var isScrubbing: Binding<Bool> = .constant(false)
     var scrubbedSeconds: Binding<Duration> = .constant(.zero)
     var videoSize: PublishedBox<CGSize> = .init(initialValue: .zero)
@@ -188,7 +193,28 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
 
             self.manager?.seconds = newSeconds
             self.updateBuffered()
+            self.updateSkip(at: sourceSeconds)
         }
+    }
+
+    /// Shows the skip button while the playhead is inside an offered stretch.
+    private func updateSkip(at sourceSeconds: Double) {
+        let current = skipOffers.first { sourceSeconds >= $0.startSeconds - 0.5 && sourceSeconds < $0.endSeconds - 1 }
+        if current?.id != activeSkip.value?.id {
+            activeSkip.value = current
+        }
+    }
+
+    /// Jumps to the end of the offered stretch (the very end of the movie for credits that run to it).
+    func skip(_ offer: ClearFinService.SkipOffer) {
+        let duration = player.currentItem?.duration.seconds
+        var target = offer.endSeconds
+        if let duration, duration.isFinite {
+            let inSource = skipMap?.toSource(duration) ?? duration
+            target = min(target, inSource - 0.5)
+        }
+        activeSkip.value = nil
+        setSeconds(.seconds(max(0, target)))
     }
 
     /// Reads how much of the current item is downloaded past the playhead.
@@ -523,6 +549,16 @@ extension AVMediaPlayerProxy {
         #endif
 
         player.replaceCurrentItem(with: newAVPlayerItem)
+
+        skipOffers = []
+        activeSkip.value = nil
+        if clearFinMode != .offline {
+            let itemID = baseItem.id
+            Task { [weak self] in
+                let offers = await ClearFinService.skipOffers(itemID: itemID)
+                await MainActor.run { self?.skipOffers = offers }
+            }
+        }
 
         loadedTimeRangesObserver?.invalidate()
         loadedTimeRangesObserver = player.observe(\.currentItem?.loadedTimeRanges, options: [.new]) { [weak self] _, _ in

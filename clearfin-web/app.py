@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -129,6 +130,35 @@ def init_db():
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS process_jobs (
+                item_id    TEXT PRIMARY KEY,
+                name       TEXT,
+                status     TEXT NOT NULL,
+                percent    INTEGER NOT NULL DEFAULT 0,
+                label      TEXT,
+                error      TEXT,
+                found      INTEGER,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        # "Skip intro" / "Skip credits" buttons offered during playback. Kept apart
+        # from `segments` on purpose: those are cut or muted automatically by
+        # the filtered copy and by every app, while these are only offered.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS skip_offers (
+                id          TEXT PRIMARY KEY,
+                item_id     TEXT NOT NULL,
+                kind        TEXT NOT NULL,
+                start_ticks INTEGER NOT NULL,
+                end_ticks   INTEGER NOT NULL,
+                source      TEXT NOT NULL DEFAULT 'auto',
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                confidence  REAL,
+                note        TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS credit_jobs (
                 item_id    TEXT PRIMARY KEY,
                 name       TEXT,
                 status     TEXT NOT NULL,
@@ -814,8 +844,9 @@ def worker_online():
     with get_db() as conn:
         busy = conn.execute(
             "SELECT 1 FROM process_jobs WHERE status = 'running' AND updated_at > ? "
-            "UNION SELECT 1 FROM audit_jobs WHERE status = 'running' AND updated_at > ? LIMIT 1",
-            (now - 120, now - 120),
+            "UNION SELECT 1 FROM audit_jobs WHERE status = 'running' AND updated_at > ? "
+            "UNION SELECT 1 FROM credit_jobs WHERE status = 'running' AND updated_at > ? LIMIT 1",
+            (now - 120, now - 120, now - 120),
         ).fetchone()
     return busy is not None
 
@@ -1317,6 +1348,7 @@ def queue_list():
     with get_db() as conn:
         scans = conn.execute("SELECT * FROM process_jobs ORDER BY COALESCE(priority, created_at), created_at").fetchall()
         listens = conn.execute("SELECT * FROM audit_jobs ORDER BY created_at").fetchall()
+        credit_reads = conn.execute("SELECT * FROM credit_jobs ORDER BY created_at").fetchall()
 
     def row(kind, r, name):
         return {
@@ -1325,10 +1357,14 @@ def queue_list():
             "found": r["found"] if kind == "scan" else None, "updated_at": r["updated_at"],
         }
 
-    jobs = [row("scan", r, r["name"]) for r in scans] + [row("listen", r, r["name"]) for r in listens]
+    jobs = (
+        [row("scan", r, r["name"]) for r in scans]
+        + [row("listen", r, r["name"]) for r in listens]
+        + [row("credits", r, r["name"]) for r in credit_reads]
+    )
     active = [j for j in jobs if j["status"] in ("running", "queued")]
     # The running one first, then the waiting scans in order, then waiting listens.
-    active.sort(key=lambda j: (j["status"] != "running", j["kind"] != "scan"))
+    active.sort(key=lambda j: (j["status"] != "running", {"scan": 0, "listen": 1, "credits": 2}.get(j["kind"], 3)))
     finished = sorted(
         (j for j in jobs if j["status"] not in ("running", "queued") and j["updated_at"] >= cutoff),
         key=lambda j: -j["updated_at"],
@@ -1362,6 +1398,7 @@ def queue_clear_finished():
     with get_db() as conn:
         conn.execute("DELETE FROM process_jobs WHERE status NOT IN ('queued', 'running')")
         conn.execute("DELETE FROM audit_jobs WHERE status NOT IN ('queued', 'running')")
+        conn.execute("DELETE FROM credit_jobs WHERE status NOT IN ('queued', 'running')")
         conn.commit()
     return "", 204
 
@@ -1419,6 +1456,438 @@ def trash_restore(trash_id):
         conn.execute("DELETE FROM segment_trash WHERE trash_id = ?", (trash_id,))
         conn.commit()
     return jsonify({"Id": seg["id"], "Label": _trash_label(row)})
+
+
+# ── Skip intro / skip credits ─────────────────────────────────────────────────
+#
+# DECISION (2026-10): the apps show a "Skip Intro" or "Skip Credits" button
+# while playback is inside one of these regions. Nothing is cut or muted; it is
+# only an offer. Two detectors fill the table:
+#   * TV shows: the theme tune is the same audio in every episode, so the
+#     server fingerprints the start (and end) of each episode and finds the
+#     stretch they share. Runs here, on the Pi, in a couple of seconds a show.
+#   * Movies: end credits and opening credits are text on screen. The Pi pulls
+#     a few small frames, the Mac reads the text on them and works out where the
+#     credits are, including the gaps for mid- and post-credits scenes.
+# Anything a person edits becomes source 'manual' and is never replaced.
+
+SKIP_KINDS = ("intro", "credits")
+
+
+def _offer_json(row):
+    return {
+        "Id": row["id"], "ItemId": row["item_id"], "Kind": row["kind"],
+        "StartTicks": row["start_ticks"], "EndTicks": row["end_ticks"],
+        "Source": row["source"], "Enabled": bool(row["enabled"]),
+        "Confidence": row["confidence"], "Note": row["note"],
+    }
+
+
+@app.route("/api/skip-offers/<item_id>", methods=["GET"])
+def skip_offers_list(item_id):
+    # The apps call this without `all` and must only ever see switched-on offers.
+    include_all = request.args.get("all") == "1"
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM skip_offers WHERE item_id = ? " + ("" if include_all else "AND enabled = 1 ")
+            + "ORDER BY start_ticks", (item_id,),
+        ).fetchall()
+    return jsonify({"Items": [_offer_json(r) for r in rows]})
+
+
+@app.route("/api/skip-offers", methods=["POST"])
+def skip_offers_create():
+    body = request.json or {}
+    if body.get("Kind") not in SKIP_KINDS or int(body.get("EndTicks", 0)) <= int(body.get("StartTicks", 0)):
+        return jsonify({"error": "bad offer"}), 400
+    offer_id = str(uuid.uuid4())
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO skip_offers (id, item_id, kind, start_ticks, end_ticks, source, enabled) "
+            "VALUES (?, ?, ?, ?, ?, 'manual', 1)",
+            (offer_id, body["ItemId"], body["Kind"], int(body["StartTicks"]), int(body["EndTicks"])),
+        )
+        conn.commit()
+    return jsonify({"Id": offer_id}), 201
+
+
+@app.route("/api/skip-offers/<offer_id>", methods=["PUT"])
+def skip_offers_update(offer_id):
+    body = request.json or {}
+    if body.get("Kind") not in SKIP_KINDS or int(body.get("EndTicks", 0)) <= int(body.get("StartTicks", 0)):
+        return jsonify({"error": "bad offer"}), 400
+    with get_db() as conn:
+        # Edited by hand: from now on a re-run of detection leaves it alone.
+        cur = conn.execute(
+            "UPDATE skip_offers SET kind = ?, start_ticks = ?, end_ticks = ?, source = 'manual' WHERE id = ?",
+            (body["Kind"], int(body["StartTicks"]), int(body["EndTicks"]), offer_id),
+        )
+        conn.commit()
+    return ("", 204) if cur.rowcount else (jsonify({"error": "not found"}), 404)
+
+
+@app.route("/api/skip-offers/<offer_id>/enabled", methods=["PUT"])
+def skip_offers_enabled(offer_id):
+    enabled = 1 if (request.json or {}).get("Enabled") else 0
+    with get_db() as conn:
+        cur = conn.execute("UPDATE skip_offers SET enabled = ? WHERE id = ?", (enabled, offer_id))
+        conn.commit()
+    return ("", 204) if cur.rowcount else (jsonify({"error": "not found"}), 404)
+
+
+@app.route("/api/skip-offers/<offer_id>", methods=["DELETE"])
+def skip_offers_delete(offer_id):
+    with get_db() as conn:
+        conn.execute("DELETE FROM skip_offers WHERE id = ?", (offer_id,))
+        conn.commit()
+    return "", 204
+
+
+def store_auto_offers(item_id, kinds, offers):
+    """
+    Replaces this item's detected offers of the given kinds with `offers`
+    ([{kind, start, end, confidence, note}], seconds). Offers a person has
+    edited or added (source 'manual') stay, and a detected offer that overlaps
+    one is dropped rather than doubled up.
+    """
+    with get_db() as conn:
+        conn.execute(
+            f"DELETE FROM skip_offers WHERE item_id = ? AND source = 'auto' AND kind IN ({','.join('?' for _ in kinds)})",
+            (item_id, *kinds),
+        )
+        manual = conn.execute(
+            "SELECT kind, start_ticks, end_ticks FROM skip_offers WHERE item_id = ?", (item_id,)
+        ).fetchall()
+        added = 0
+        for o in offers:
+            start, end = int(round(o["start"] * 10)) * 1_000_000, int(round(o["end"] * 10)) * 1_000_000
+            if end <= start or o["kind"] not in SKIP_KINDS:
+                continue
+            if any(m["kind"] == o["kind"] and start < m["end_ticks"] and end > m["start_ticks"] for m in manual):
+                continue
+            conn.execute(
+                "INSERT INTO skip_offers (id, item_id, kind, start_ticks, end_ticks, source, enabled, confidence, note) "
+                "VALUES (?, ?, ?, ?, ?, 'auto', 1, ?, ?)",
+                (str(uuid.uuid4()), item_id, o["kind"], start, end, o.get("confidence"), (o.get("note") or "")[:120] or None),
+            )
+            added += 1
+        conn.commit()
+    return added
+
+
+# --- TV shows: find the theme tune by audio fingerprint ---
+
+CHROMAPRINT_ITEM_SECONDS = 0.1238          # one fingerprint value per this much audio
+_skip_series_jobs = {}                      # series_id -> {"state", "done", "total", "found", "error"}
+
+
+def _popcount(x):
+    import numpy as np
+    x = x - ((x >> 1) & np.uint32(0x55555555))
+    x = (x & np.uint32(0x33333333)) + ((x >> 2) & np.uint32(0x33333333))
+    x = (x + (x >> 4)) & np.uint32(0x0F0F0F0F)
+    return (x * np.uint32(0x01010101)) >> np.uint32(24)
+
+
+def _fingerprint(path, seconds, tail=False):
+    import numpy as np
+    cmd = ["ffmpeg", "-nostdin", "-v", "error"]
+    cmd += ["-sseof", f"-{seconds}", "-i", path] if tail else ["-t", str(seconds), "-i", path]
+    cmd += ["-vn", "-ac", "1", "-ar", "11025", "-f", "chromaprint", "-fp_format", "raw", "-"]
+    out = subprocess.run(cmd, capture_output=True, timeout=300).stdout
+    return np.frombuffer(out, dtype="<u4").copy()
+
+
+def _longest_shared(a, b, max_shift_seconds=150, min_run_seconds=8, good_bits=9):
+    """
+    The longest stretch two fingerprints have in common, tolerating a small
+    offset between them: (a_start, a_end, b_start, b_end) in seconds, or None.
+    """
+    import numpy as np
+    item = CHROMAPRINT_ITEM_SECONDS
+    max_shift = int(max_shift_seconds / item)
+    min_run = int(min_run_seconds / item)
+    best = None
+    for shift in range(-max_shift, max_shift + 1):
+        i0, i1 = max(0, -shift), min(len(a), len(b) - shift)
+        if i1 - i0 < min_run:
+            continue
+        ok = _popcount(a[i0:i1] ^ b[i0 + shift:i1 + shift]) <= good_bits
+        if int(ok.sum()) < min_run:
+            continue
+        # longest run of matches, bridging gaps of up to 3 values
+        edges = np.flatnonzero(ok)
+        run_start = prev = edges[0]
+        for e in edges[1:]:
+            if e - prev > 4:
+                if (prev - run_start) >= min_run and (best is None or prev - run_start > best[0]):
+                    best = (prev - run_start, i0 + run_start, i0 + prev, shift)
+                run_start = e
+            prev = e
+        if (prev - run_start) >= min_run and (best is None or prev - run_start > best[0]):
+            best = (prev - run_start, i0 + run_start, i0 + prev, shift)
+    if best is None:
+        return None
+    _, s, e, shift = best
+    return s * item, e * item, (s + shift) * item, (e + shift) * item
+
+
+def _consensus(episode_prints, index, partners):
+    """The shared stretch in one episode, from agreement with several others."""
+    import statistics
+    me = episode_prints[index]
+    spans = []
+    for p in partners:
+        found = _longest_shared(me, episode_prints[p])
+        if found:
+            spans.append(found[:2])
+    needed = 1 if len(partners) == 1 else 2
+    if len(spans) < needed:
+        return None
+
+    def middle(items):
+        return statistics.median(s for s, _ in items), statistics.median(e for _, e in items)
+
+    start, end = middle(spans)
+    # Partners have to agree on roughly the same stretch; drop any that don't.
+    agreeing = [(s, e) for s, e in spans if abs(s - start) <= 3 and abs(e - end) <= 3]
+    if len(agreeing) < needed:
+        return None
+    start, end = middle(agreeing)
+    return start, end, len(agreeing) / len(partners)
+
+
+def detect_series_skips(series_id):
+    job = _skip_series_jobs[series_id] = {"state": "running", "done": 0, "total": 0, "found": 0, "error": None}
+    try:
+        r = requests.get(
+            f"{JELLYFIN_URL}/Items", headers=jf_headers(), timeout=20,
+            params={"ParentId": series_id, "IncludeItemTypes": "Episode", "Recursive": "true",
+                    "Fields": "Path", "SortBy": "ParentIndexNumber,IndexNumber", "Limit": "2000"},
+        )
+        r.raise_for_status()
+        seasons = {}
+        for ep in r.json().get("Items", []):
+            path = ep.get("Path") or ""
+            if path.startswith(JELLYFIN_PATH_PREFIX):
+                path = LOCAL_MEDIA_PREFIX + path[len(JELLYFIN_PATH_PREFIX):]
+            if os.path.exists(path) and ep.get("RunTimeTicks"):
+                seasons.setdefault(ep.get("ParentIndexNumber"), []).append(
+                    {"id": ep["Id"], "path": path, "duration": ep["RunTimeTicks"] / 1e7}
+                )
+        job["total"] = sum(len(v) for v in seasons.values()) * 2
+
+        HEAD, TAIL = 300, 240
+        for episodes_in_season in seasons.values():
+            if len(episodes_in_season) < 2:
+                job["done"] += len(episodes_in_season) * 2
+                continue
+            for part, kind in (("head", "intro"), ("tail", "credits")):
+                prints = []
+                for ep in episodes_in_season:
+                    prints.append(_fingerprint(ep["path"], HEAD if part == "head" else TAIL, tail=(part == "tail")))
+                    job["done"] += 1
+                n = len(prints)
+                for i, ep in enumerate(episodes_in_season):
+                    # up to four other episodes, spread through the season
+                    others = [j for j in range(n) if j != i]
+                    step = max(1, len(others) // 4)
+                    partners = others[::step][:4]
+                    got = _consensus(prints, i, partners)
+                    if got is None:
+                        store_auto_offers(ep["id"], [kind], [])
+                        continue
+                    start, end, agree = got
+                    if part == "tail":
+                        base = max(0.0, ep["duration"] - TAIL)
+                        start, end = base + start, base + end
+                    length = end - start
+                    if not (8 <= length <= 180):
+                        store_auto_offers(ep["id"], [kind], [])
+                        continue
+                    job["found"] += store_auto_offers(
+                        ep["id"], [kind],
+                        [{"kind": kind, "start": max(0.0, start), "end": end, "confidence": round(agree, 2),
+                          "note": "theme tune found in other episodes"}],
+                    )
+        job["state"] = "done"
+    except Exception as exc:
+        job["state"] = "error"
+        job["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        print(f"[ClearFin] skip detection failed for {series_id}: {job['error']}", flush=True)
+
+
+@app.route("/api/skip-detect/series/<series_id>", methods=["POST"])
+def skip_detect_series(series_id):
+    existing = _skip_series_jobs.get(series_id)
+    if existing and existing["state"] == "running":
+        return jsonify(existing), 202
+    threading.Thread(target=detect_series_skips, args=(series_id,), daemon=True).start()
+    time.sleep(0.2)
+    return jsonify(_skip_series_jobs.get(series_id, {"state": "running"})), 202
+
+
+@app.route("/api/skip-detect/series/<series_id>", methods=["GET"])
+def skip_detect_series_status(series_id):
+    return jsonify(_skip_series_jobs.get(series_id, {"state": "none"}))
+
+
+# --- Movies: credits found by reading the text on screen (the Mac does the reading) ---
+
+CREDIT_FRAME_REGIONS = {
+    # (share of the film, longest stretch in seconds) to look at
+    "start": (0.12, 10 * 60),      # opening credits can follow a short cold open
+    "end": (0.25, 14 * 60),
+}
+CREDIT_FRAME_EVERY_SECONDS = 2     # a steady grid, so busy or stylized credits aren't missed between keyframes
+
+
+@app.route("/api/credits/<item_id>/frames", methods=["GET"])
+def credits_frames(item_id):
+    """
+    A tar of small still frames (one every couple of seconds) from the start or end of the
+    film, plus times.txt with each frame's time and brightness, for the Mac to
+    read. About 8 MB a part, so it is cheap enough to fetch over a phone hotspot.
+    """
+    part = request.args.get("part", "end")
+    if part not in CREDIT_FRAME_REGIONS:
+        return jsonify({"error": "part must be start or end"}), 400
+    try:
+        local_path, duration = jellyfin_item_info(item_id)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not os.path.exists(local_path) or duration <= 0:
+        return jsonify({"error": "source not found"}), 404
+
+    share, longest = CREDIT_FRAME_REGIONS[part]
+    span = min(duration * share, longest)
+    begin = 0.0 if part == "start" else duration - span
+
+    tmp = tempfile.mkdtemp(dir=str(FILTERED_DIR))
+    try:
+        proc = subprocess.run(
+            ["nice", "-n", "19", "ffmpeg", "-nostdin", "-v", "info", "-ss", f"{begin:.1f}", "-t", f"{span:.1f}",
+             "-i", local_path, "-an", "-sn",
+             "-vf", f"fps=1/{CREDIT_FRAME_EVERY_SECONDS},scale=480:270,showinfo", "-q:v", "7",
+             os.path.join(tmp, "%05d.jpg")],
+            capture_output=True, text=True, timeout=900,
+        )
+        times = []
+        for m in re.finditer(r"pts_time:([\d.]+).*?mean:\[(\d+)", proc.stderr):
+            times.append((begin + float(m.group(1)), int(m.group(2))))
+        frames = sorted(f for f in os.listdir(tmp) if f.endswith(".jpg"))
+        count = min(len(frames), len(times))
+        with open(os.path.join(tmp, "times.txt"), "w") as f:
+            for (t, luma), name in zip(times[:count], frames[:count]):
+                f.write(f"{name} {t:.2f} {luma}\n")
+        archive = os.path.join(tmp, "frames.tar")
+        subprocess.run(["tar", "cf", archive, "-C", tmp, "times.txt", *frames[:count]], check=True, timeout=120)
+        with open(archive, "rb") as f:
+            data = f.read()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    return Response(data, mimetype="application/x-tar", headers={"X-Frame-Count": str(count), "X-Span-Start": f"{begin:.1f}", "X-Duration": f"{duration:.1f}"})
+
+
+@app.route("/api/credits/<item_id>", methods=["GET"])
+def credits_status(item_id):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM credit_jobs WHERE item_id = ?", (item_id,)).fetchone()
+    return jsonify({"state": "none"} if row is None else {
+        "state": row["status"], "percent": row["percent"], "label": row["label"], "error": row["error"], "found": row["found"],
+    })
+
+
+@app.route("/api/credits/<item_id>", methods=["POST"])
+def credits_queue(item_id):
+    name = (request.get_json(silent=True) or {}).get("name")
+    now = time.time()
+    with get_db() as conn:
+        row = conn.execute("SELECT status FROM credit_jobs WHERE item_id = ?", (item_id,)).fetchone()
+        if row is not None and row["status"] in ("queued", "running"):
+            return jsonify({"state": row["status"]})
+        conn.execute(
+            "INSERT INTO credit_jobs (item_id, name, status, percent, label, error, found, created_at, updated_at) "
+            "VALUES (?, ?, 'queued', 0, 'Waiting for your Mac', NULL, NULL, ?, ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET name = excluded.name, status = 'queued', percent = 0, "
+            "label = 'Waiting for your Mac', error = NULL, found = NULL, created_at = excluded.created_at, updated_at = excluded.updated_at",
+            (item_id, name, now, now),
+        )
+        conn.commit()
+    return jsonify({"state": "queued"}), 202
+
+
+@app.route("/api/credits/<item_id>", methods=["DELETE"])
+def credits_cancel(item_id):
+    with get_db() as conn:
+        conn.execute("DELETE FROM credit_jobs WHERE item_id = ?", (item_id,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/credits-next", methods=["GET"])
+def credits_next():
+    global _worker_last_seen
+    _worker_last_seen = time.time()
+    now = time.time()
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE credit_jobs SET status = 'queued', label = 'Waiting', updated_at = ? WHERE status = 'running' AND updated_at < ?",
+            (now, now - STALE_RUNNING_SECONDS),
+        )
+        row = conn.execute("SELECT item_id, name FROM credit_jobs WHERE status = 'queued' ORDER BY created_at LIMIT 1").fetchone()
+        if row is None:
+            conn.commit()
+            return "", 204
+        conn.execute(
+            "UPDATE credit_jobs SET status = 'running', percent = 0, label = 'Starting', error = NULL, updated_at = ? WHERE item_id = ?",
+            (now, row["item_id"]),
+        )
+        conn.commit()
+    return jsonify({"item_id": row["item_id"], "name": row["name"] or row["item_id"]})
+
+
+@app.route("/api/credits/<item_id>/progress", methods=["POST"])
+def credits_progress(item_id):
+    body = request.json or {}
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE credit_jobs SET percent = ?, label = ?, updated_at = ? WHERE item_id = ? AND status = 'running'",
+            (int(body.get("percent", 0)), body.get("label", ""), time.time(), item_id),
+        )
+        conn.commit()
+    return ("", 200) if cur.rowcount else ("", 410)
+
+
+@app.route("/api/credits/<item_id>/fail", methods=["POST"])
+def credits_fail(item_id):
+    body = request.json or {}
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE credit_jobs SET status = 'error', error = ?, label = 'Failed', updated_at = ? WHERE item_id = ?",
+            (str(body.get("error", "unknown error"))[:500], time.time(), item_id),
+        )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/credits/<item_id>/complete", methods=["POST"])
+def credits_complete(item_id):
+    body = request.json or {}
+    offers = [
+        {"kind": o.get("kind"), "start": float(o["start"]), "end": float(o["end"]),
+         "confidence": o.get("confidence"), "note": o.get("note")}
+        for o in body.get("offers", [])
+    ]
+    added = store_auto_offers(item_id, ["intro", "credits"], offers)
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE credit_jobs SET status = 'done', percent = 100, label = 'Done', found = ?, updated_at = ? WHERE item_id = ?",
+            (added, time.time(), item_id),
+        )
+        conn.commit()
+    return jsonify({"added": added})
 
 
 # ── "An Apple TV is watching…" notifications ──────────────────────────────────
