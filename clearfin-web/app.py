@@ -1678,6 +1678,7 @@ def detect_series_skips(series_id):
         job["total"] = sum(len(v) for v in seasons.values()) * 2
 
         HEAD, TAIL = 300, 240
+        collected = {"intro": [], "credits": []}      # kind -> [(episode id, start, end, agreement)]
         for episodes_in_season in seasons.values():
             if len(episodes_in_season) < 2:
                 job["done"] += len(episodes_in_season) * 2
@@ -1701,15 +1702,38 @@ def detect_series_skips(series_id):
                     if part == "tail":
                         base = max(0.0, ep["duration"] - TAIL)
                         start, end = base + start, base + end
-                    length = end - start
-                    if not (8 <= length <= 180):
+                    if not (8 <= end - start <= 180):
                         store_auto_offers(ep["id"], [kind], [])
                         continue
-                    job["found"] += store_auto_offers(
-                        ep["id"], [kind],
-                        [{"kind": kind, "start": max(0.0, start), "end": end, "confidence": round(agree, 2),
-                          "note": "theme tune found in other episodes"}],
-                    )
+                    collected[kind].append((ep["id"], max(0.0, start), end, agree))
+
+        for kind, rows in collected.items():
+            adjusted_ids = set()
+            solid = [r for r in rows if r[3] >= 0.75]
+            if kind == "intro" and len(solid) >= 5:
+                # A few episodes end the theme on a different word (Bluey's "Bingo"
+                # says its own name instead of "Bluey"), so only the shared part
+                # matches. Their theme starts where everyone's does and runs the
+                # same length, so give them the show's usual ending.
+                import statistics
+                typical_start = statistics.median(r[1] for r in solid)
+                typical_end = statistics.median(r[2] for r in solid)
+                typical_length = typical_end - typical_start
+                fixed = []
+                for ep_id, start, end, agree in rows:
+                    if abs(start - typical_start) <= 3 and end < typical_end - 3 and (end - start) >= 0.5 * typical_length:
+                        end = typical_end
+                        adjusted_ids.add(ep_id)
+                    fixed.append((ep_id, start, end, agree))
+                rows = fixed
+            for ep_id, start, end, agree in rows:
+                note = "theme tune found in other episodes"
+                if ep_id in adjusted_ids:
+                    note = "theme tune; ending matched to the show's usual intro"
+                job["found"] += store_auto_offers(
+                    ep_id, [kind],
+                    [{"kind": kind, "start": start, "end": end, "confidence": round(agree, 2), "note": note}],
+                )
         job["state"] = "done"
     except Exception as exc:
         job["state"] = "error"
