@@ -482,7 +482,9 @@ def main():
             failures += 1
             if failures >= 2:
                 pick_server()
-        time.sleep(4)
+        # Away from home the worker is on a phone hotspot, where every request
+        # counts against a data plan: look for work every 30 s instead of every 4 s.
+        time.sleep(30 if SERVER == SERVER_CANDIDATES[1] else 4)
 
 
 if __name__ == "__main__":
