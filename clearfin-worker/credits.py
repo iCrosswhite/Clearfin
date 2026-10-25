@@ -24,13 +24,13 @@ OCR_BATCH = 250
 STRONG_LINES, STRONG_CHARS = 4, 25
 TITLE_MIN_CHARS, TITLE_MIN_CONFIDENCE, TITLE_MIN_LETTER_SHARE = 6, 0.8, 0.75
 
-STRONG_MERGE_GAP = 25.0     # rolling-credit frames this close belong to one run
+STRONG_MERGE_GAP = 35.0     # rolling-credit frames this close belong to one run
 TITLE_MERGE_GAP = 50.0      # stylized title sequences show names only now and then
 BLACK_BRIDGE_GAP = 120.0    # a dark lull between two stretches of credits doesn't split them
 BLACK_LUMA = 12
 MIN_SPAN = 30.0             # a rolling-credits run shorter than this is a caption, not credits
 MIN_FRAMES = 6
-TITLE_MIN_SPAN, TITLE_MIN_FRAMES = 20.0, 4
+TITLE_MIN_SPAN, TITLE_MIN_FRAMES = 35.0, 5
 # Title-only runs count only this close before rolling credits (or near the end).
 TITLE_NEAR_ROLLING = 12 * 60.0
 OPENING_MUST_START_BY = 10 * 60
@@ -77,18 +77,37 @@ def classify(items):
     return rolling, rolling or title
 
 
+def _ocr(paths, timeout):
+    """Runs the text reader on some frames; None if it hangs or fails."""
+    try:
+        out = subprocess.run([str(OCR_BIN), *(str(p) for p in paths)], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    found = {}
+    for line in out.stdout.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        found[d["file"]] = classify(d.get("items", []))
+    return found
+
+
 def read_frames(frames):
     """[(time, rolling, text_like, luma)] for each frame, by reading its text."""
     found = {}
     for i in range(0, len(frames), OCR_BATCH):
         batch = frames[i:i + OCR_BATCH]
-        out = subprocess.run([str(OCR_BIN), *(str(p) for p, _, _ in batch)], capture_output=True, text=True, timeout=1800)
-        for line in out.stdout.splitlines():
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            found[d["file"]] = classify(d.get("items", []))
+        result = _ocr([p for p, _, _ in batch], timeout=120)
+        if result is None:
+            # The reader hung on something in this batch (it has, once). Go
+            # frame by frame, giving up on any single frame after a few seconds.
+            result = {}
+            for path, _, _ in batch:
+                one = _ocr([path], timeout=15)
+                if one:
+                    result.update(one)
+        found.update(result)
     return sorted((t, *found.get(str(p), (False, False)), luma) for p, t, luma in frames)
 
 
@@ -157,28 +176,51 @@ def find_runs(read, region_end, near_end_from=None):
     return found
 
 
-def analyse(server, item_id, report=lambda percent, label: None):
-    """The skip offers for a film: [{kind, start, end, confidence, note}]."""
+CACHE_DIR = HERE / "credit-cache"
+
+
+def save_analysis(item_id, part, read, duration):
+    """Keeps what was read from the frames, so the rules can be re-tuned without fetching them again."""
+    CACHE_DIR.mkdir(exist_ok=True)
+    (CACHE_DIR / f"{item_id}-{part}.json").write_text(json.dumps({"duration": duration, "read": read}))
+
+
+def offers_from_reads(end_read, duration, start_read):
+    """The skip offers for a film from what was read off its frames: [{kind, start, end, confidence, note}]."""
     offers = []
+    for start, end, confidence in find_runs(end_read, duration, near_end_from=duration * 0.85):
+        # A run that reaches the very end skips to the end of the film.
+        offers.append({"kind": "credits", "start": start, "end": min(end, duration), "confidence": confidence,
+                       "note": "end credits"})
+
+    text_share = sum(1 for f in start_read if f[2]) / max(1, len(start_read))
+    if start_read and text_share <= CAPTIONED_SHARE:
+        for start, end, confidence in find_runs(start_read, start_read[-1][0]):
+            if start <= OPENING_MUST_START_BY:
+                offers.append({"kind": "intro", "start": start, "end": end, "confidence": confidence,
+                               "note": "opening credits"})
+    return offers
+
+
+def analyse(server, item_id, report=lambda percent, label: None):
+    """Fetches and reads a film's frames; returns its skip offers."""
     with tempfile.TemporaryDirectory() as tmp:
         report(5, "Fetching the ending")
         frames, duration = fetch_frames(server, item_id, "end", tmp)
         report(25, "Reading the ending")
-        read = read_frames(frames)
-        for start, end, confidence in find_runs(read, duration, near_end_from=duration * 0.85):
-            # A run that reaches the very end skips to the end of the film.
-            offers.append({"kind": "credits", "start": start, "end": min(end, duration), "confidence": confidence,
-                           "note": "end credits"})
+        end_read = read_frames(frames)
+        save_analysis(item_id, "end", end_read, duration)
 
         report(55, "Fetching the opening")
         frames, _ = fetch_frames(server, item_id, "start", tmp)
         report(75, "Reading the opening")
-        read = read_frames(frames)
-        text_share = sum(1 for f in read if f[2]) / max(1, len(read))
-        if text_share <= CAPTIONED_SHARE:
-            region_end = read[-1][0] if read else 0
-            for start, end, confidence in find_runs(read, region_end):
-                if start <= OPENING_MUST_START_BY:
-                    offers.append({"kind": "intro", "start": start, "end": end, "confidence": confidence,
-                                   "note": "opening credits"})
-    return offers
+        start_read = read_frames(frames)
+        save_analysis(item_id, "start", start_read, duration)
+    return offers_from_reads(end_read, duration, start_read)
+
+
+def reanalyse(item_id):
+    """Re-applies the current rules to a film's saved reads, without fetching anything."""
+    end = json.loads((CACHE_DIR / f"{item_id}-end.json").read_text())
+    start = json.loads((CACHE_DIR / f"{item_id}-start.json").read_text())
+    return offers_from_reads([tuple(f) for f in end["read"]], end["duration"], [tuple(f) for f in start["read"]])

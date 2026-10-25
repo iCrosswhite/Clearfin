@@ -2,3 +2,4 @@
 worker.log
 __pycache__/
 ocr/ocr
+credit-cache/
