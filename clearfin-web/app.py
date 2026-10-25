@@ -1,4 +1,5 @@
 import collections
+import datetime
 import hashlib
 import json
 import os
@@ -139,6 +140,14 @@ def init_db():
                 found      INTEGER,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
+            )
+        """)
+        # Names for the Apple TVs. They all call themselves "AppleTV" to Jellyfin,
+        # so a notification can't say which room unless somebody tells us.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS device_names (
+                device_id TEXT PRIMARY KEY,
+                name      TEXT NOT NULL
             )
         """)
         # "Skip intro" / "Skip credits" buttons offered during playback. Kept apart
@@ -2044,8 +2053,17 @@ def _watching_title(item):
     return name
 
 
-def _device_label(name):
-    name = (name or "An Apple TV").strip()
+def _device_label(name, device_id=None):
+    """"Master Bedroom Apple TV", from the name given on the web page when there is one."""
+    if device_id:
+        with get_db() as conn:
+            row = conn.execute("SELECT name FROM device_names WHERE device_id = ?", (device_id,)).fetchone()
+        if row:
+            name = row["name"]
+    name = (name or "").strip()
+    # tvOS tells Jellyfin only "AppleTV"; that's no help, so call it what it is.
+    if not name or name.lower().replace(" ", "") in ("appletv", "appletv4k"):
+        return "An Apple TV"
     return name if "tv" in name.lower() else f"{name} Apple TV"
 
 
@@ -2078,7 +2096,7 @@ def check_sessions():
         # The first look after a restart only learns what is already playing;
         # it must not announce a movie that started an hour ago.
         if _session_primed:
-            send_push("Clearfin", f"{_device_label(session.get('DeviceName'))} is watching {_watching_title(item)}")
+            send_push("Clearfin", f"{_device_label(session.get('DeviceName'), session.get('DeviceId'))} is watching {_watching_title(item)}")
 
     for device, seen in list(_session_seen.items()):
         if device in playing_now:
@@ -2096,6 +2114,48 @@ def _session_watcher():
         except Exception as exc:
             print(f"[ClearFin] session check failed: {type(exc).__name__}: {exc}", flush=True)
         time.sleep(SESSION_POLL_SECONDS)
+
+
+@app.route("/api/devices", methods=["GET"])
+def devices_list():
+    """The Apple TVs Jellyfin has seen lately, with the names given to them."""
+    try:
+        r = requests.get(f"{JELLYFIN_URL}/Devices", headers=jf_headers(), timeout=10)
+        r.raise_for_status()
+        items = r.json().get("Items", [])
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    cutoff = time.time() - 60 * 86400
+    with get_db() as conn:
+        names = {row["device_id"]: row["name"] for row in conn.execute("SELECT * FROM device_names")}
+    out = []
+    for d in items:
+        if not any(c in (d.get("AppName") or "").lower() for c in NOTIFY_CLIENTS):
+            continue
+        try:
+            last = datetime.datetime.fromisoformat((d.get("DateLastActivity") or "")[:19]).replace(tzinfo=datetime.timezone.utc).timestamp()
+        except ValueError:
+            continue
+        if last < cutoff:
+            continue
+        out.append({"Id": d["Id"], "LastUser": d.get("LastUserName"), "LastActivity": last, "Name": names.get(d["Id"], "")})
+    out.sort(key=lambda x: -x["LastActivity"])
+    return jsonify({"Items": out})
+
+
+@app.route("/api/devices/name", methods=["POST"])
+def devices_name():
+    body = request.json or {}
+    device_id, name = str(body.get("Id", "")).strip(), str(body.get("Name", "")).strip()[:40]
+    if not device_id:
+        return jsonify({"error": "no device"}), 400
+    with get_db() as conn:
+        if name:
+            conn.execute("INSERT INTO device_names (device_id, name) VALUES (?, ?) ON CONFLICT(device_id) DO UPDATE SET name = excluded.name", (device_id, name))
+        else:
+            conn.execute("DELETE FROM device_names WHERE device_id = ?", (device_id,))
+        conn.commit()
+    return "", 204
 
 
 @app.route("/api/push/register", methods=["POST"])
