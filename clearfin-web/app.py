@@ -2125,7 +2125,7 @@ def devices_list():
         items = r.json().get("Items", [])
     except Exception as exc:
         return jsonify({"error": str(exc)}), 502
-    cutoff = time.time() - 60 * 86400
+    cutoff = time.time() - 21 * 86400
     with get_db() as conn:
         names = {row["device_id"]: row["name"] for row in conn.execute("SELECT * FROM device_names")}
     out = []
@@ -2139,6 +2139,11 @@ def devices_list():
         if last < cutoff:
             continue
         out.append({"Id": d["Id"], "LastUser": d.get("LastUserName"), "LastActivity": last, "Name": names.get(d["Id"], "")})
+    # Jellyfin lists a device once per profile that used it; keep the latest of each.
+    newest = {}
+    for entry in sorted(out, key=lambda x: x["LastActivity"]):
+        newest[entry["Id"]] = entry
+    out = list(newest.values())
     out.sort(key=lambda x: -x["LastActivity"])
     return jsonify({"Items": out})
 
