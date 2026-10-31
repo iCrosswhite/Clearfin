@@ -517,6 +517,13 @@ extension AVMediaPlayerProxy {
         }
         newAVPlayerItem.externalMetadata = baseItem.avMetadata
 
+        // Let the server know which version this is, for the parent's Controls screen.
+        if clearFinMode != .offline {
+            let filtered = clearFinMode == .filteredNative
+            let reportedItemID = baseItem.id
+            Task { await ClearFinService.reportPlayMode(itemID: reportedItemID, filtered: filtered) }
+        }
+
         // Chapters for the native player. `makePlayerItem` has just decided
         // whether this is the original file or a ClearFin-cut copy and set
         // `skipMap` accordingly, so the mapping below has to be read after it

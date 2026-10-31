@@ -246,6 +246,47 @@ enum ClearFinService {
         return try? JSONDecoder().decode(LockStatus.self, from: data)
     }
 
+    /// Tells the server which version of a movie this device just started
+    /// ("filtered" or the original), so a parent's screen can follow the file
+    /// that is really playing. Failure is harmless.
+    static func reportPlayMode(itemID: String?, filtered: Bool) async {
+        guard let itemID, itemID.isNotEmpty, let url = URL(string: "\(baseURLString)/api/control/mode") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 6
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["Device": deviceID, "Item": itemID, "Mode": filtered ? "filtered" : "original"]
+        )
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    struct PlayTimeline: Decodable, Sendable {
+
+        let mode: String
+        /// Stretches of the original (seconds) that the filtered copy leaves out.
+        let removed: [[Double]]
+
+        enum CodingKeys: String, CodingKey {
+            case mode = "Mode"
+            case removed = "Removed"
+        }
+    }
+
+    /// Which version a device is playing and what it leaves out. Administrator only.
+    static func playTimeline(deviceID: String, itemID: String, accessToken: String) async -> PlayTimeline? {
+        guard var components = URLComponents(string: "\(baseURLString)/api/control/timeline") else { return nil }
+        components.queryItems = [URLQueryItem(name: "device", value: deviceID), URLQueryItem(name: "item", value: itemID)]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        request.setValue(accessToken, forHTTPHeaderField: "X-Emby-Token")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return try? JSONDecoder().decode(PlayTimeline.self, from: data)
+    }
+
     struct KnownDevice: Decodable, Sendable, Identifiable {
 
         let id: String

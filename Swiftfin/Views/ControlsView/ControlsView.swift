@@ -69,12 +69,16 @@ struct ControlsView: View {
                 let position = item.position(at: context.date)
 
                 VStack(spacing: 4) {
-                    ProgressView(value: position, total: max(item.runtime, 1))
+                    ProgressView(value: min(position, item.shownRuntime), total: item.shownRuntime)
 
                     HStack {
                         Text(clock(position))
                         Spacer()
-                        Text("−\(clock(max(0, item.runtime - position)))")
+                        if let version = item.versionLabel {
+                            Text(version)
+                            Spacer()
+                        }
+                        Text("−\(clock(max(0, item.shownRuntime - position)))")
                     }
                     .font(.caption)
                     .monospacedDigit()

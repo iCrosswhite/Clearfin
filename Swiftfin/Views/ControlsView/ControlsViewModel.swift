@@ -34,12 +34,51 @@ final class ControlsViewModel: ObservableObject {
         let reportedPosition: Double
         let isPaused: Bool
         let reportedAt: Date
+        /// "filtered", "original" or "unknown", as the app reported when it started.
+        let mode: String
+        /// Stretches of the original that the filtered copy leaves out (seconds).
+        let removed: [[Double]]
 
-        /// Where the playhead is at `date`, between reports.
-        func position(at date: Date) -> Double {
+        /// Where the playhead is in the *original* at `date`, between reports.
+        private func originalPosition(at date: Date) -> Double {
             guard !isPaused else { return reportedPosition }
             let elapsed = min(max(date.timeIntervalSince(reportedAt), 0), 30)
             return min(reportedPosition + elapsed, runtime > 0 ? runtime : .infinity)
+        }
+
+        /// How much of the original the playing file leaves out, up to `time`.
+        private func removedBefore(_ time: Double) -> Double {
+            var total = 0.0
+            for range in removed where range.count == 2 {
+                if time >= range[1] {
+                    total += range[1] - range[0]
+                } else if time > range[0] {
+                    total += time - range[0]
+                } else {
+                    break
+                }
+            }
+            return total
+        }
+
+        /// The playhead in the time of the file actually playing: the filtered
+        /// copy is shorter than the original, so skipped scenes are taken out.
+        func position(at date: Date) -> Double {
+            let original = originalPosition(at: date)
+            return max(0, original - removedBefore(original))
+        }
+
+        /// Length of the file actually playing.
+        var shownRuntime: Double {
+            max(1, runtime - removedBefore(.infinity))
+        }
+
+        var versionLabel: String? {
+            switch mode {
+            case "filtered": "Filtered copy"
+            case "original": "Original (unfiltered)"
+            default: nil
+            }
         }
     }
 
@@ -103,6 +142,20 @@ final class ControlsViewModel: ObservableObject {
         )
 
         if let sessions = sessionsResult {
+            // Which version each device is playing, so the playhead can follow that file.
+            var timelines: [String: ClearFinService.PlayTimeline] = [:]
+            for session in sessions {
+                guard let deviceID = session.deviceID, let itemID = session.nowPlayingItem?.id,
+                      deviceID != ClearFinService.deviceID else { continue }
+                if let timeline = await ClearFinService.playTimeline(
+                    deviceID: deviceID,
+                    itemID: itemID,
+                    accessToken: userSession.user.accessToken
+                ) {
+                    timelines["\(deviceID)|\(itemID)"] = timeline
+                }
+            }
+
             watching = sessions.compactMap { session -> Watching? in
                 guard let id = session.id,
                       let item = session.nowPlayingItem,
@@ -132,7 +185,9 @@ final class ControlsViewModel: ObservableObject {
                     runtime: runtime,
                     reportedPosition: position,
                     isPaused: session.playState?.isPaused == true,
-                    reportedAt: reportedAt
+                    reportedAt: reportedAt,
+                    mode: timelines["\(deviceID)|\(item.id ?? "")"]?.mode ?? "unknown",
+                    removed: timelines["\(deviceID)|\(item.id ?? "")"]?.removed ?? []
                 )
             }
             .sorted { $0.room < $1.room }

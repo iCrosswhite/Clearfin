@@ -142,6 +142,18 @@ def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        # Which version each device is playing ("filtered" or "original"), reported
+        # by the app when a movie starts, so the parent's screen can follow the
+        # file that is really playing.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS play_modes (
+                device_id  TEXT NOT NULL,
+                item_id    TEXT NOT NULL,
+                mode       TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (device_id, item_id)
+            )
+        """)
         # Devices a parent has locked out. device_id '*' means every device.
         conn.execute("""
             CREATE TABLE IF NOT EXISTS device_locks (
@@ -2172,6 +2184,49 @@ def control_lock_status():
     # A lock set on this one device wins over the everyone-lock for the wording.
     row = next((r for r in rows if r["device_id"] == device), rows[0])
     return jsonify({"locked": True, "message": row["message"] or ""})
+
+
+@app.route("/api/control/mode", methods=["POST"])
+def control_mode_report():
+    """The app says which version of a movie it started playing."""
+    body = request.json or {}
+    device, item = str(body.get("Device", "")).strip(), str(body.get("Item", "")).strip()
+    mode = "filtered" if body.get("Mode") == "filtered" else "original"
+    if not device or not item:
+        return jsonify({"error": "missing device or item"}), 400
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO play_modes (device_id, item_id, mode, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(device_id, item_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at",
+            (device, item, mode, time.time()),
+        )
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/control/timeline", methods=["GET"])
+def control_timeline():
+    """
+    For the parent's screen: which version a device is playing and which stretches
+    of the original that version leaves out, so the playhead can be shown in the
+    time of the file actually playing. Times are in seconds of the original.
+    """
+    if not require_admin():
+        return jsonify({"error": "administrator only"}), 403
+    device, item = request.args.get("device", ""), request.args.get("item", "")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT mode FROM play_modes WHERE device_id = ? AND item_id = ?", (device, item)
+        ).fetchone()
+    mode = row["mode"] if row else "unknown"
+    removed = []
+    if mode == "filtered":
+        try:
+            _, duration = jellyfin_item_info(item)
+            removed = [[a, b] for a, b in _skip_ranges(get_item_segments(item), duration)]
+        except Exception:
+            removed = []
+    return jsonify({"Mode": mode, "Removed": removed})
 
 
 @app.route("/api/control/locks", methods=["GET"])
