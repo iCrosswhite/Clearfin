@@ -139,8 +139,12 @@ extension UserSessionManager {
             guard let itemID = generalCommand.arguments?["ItemId"] else { return }
             playTrailers(itemID: itemID, userSession: currentSession)
         case .displayMessage:
-            // TODO: Implement via Toast
-            return
+            // A parent's message, shown full screen over whatever is on.
+            let header = generalCommand.arguments?["Header"] ?? ""
+            let text = generalCommand.arguments?["Text"] ?? ""
+            guard text.isNotEmpty else { return }
+            let timeout = generalCommand.arguments?["TimeoutMs"].flatMap(Double.init).map { $0 / 1000 }
+            ParentOverlay.shared.show(header: header, text: text, timeout: timeout)
         case .setPlaybackOrder, .setRepeatMode, .setShuffleQueue:
             // TODO: Implement when queue shuffling exists
             return

@@ -30,6 +30,11 @@ struct NativeVideoPlayer: View {
     @Router
     private var router
 
+    /// Set once the viewer closed the player themselves, so the dismissal
+    /// below (for a stop that came from elsewhere) doesn't fire a second time.
+    @State
+    private var isBeingDismissedByTransition = false
+
     init() {
         self._proxy = .init(wrappedValue: AVMediaPlayerProxy())
     }
@@ -82,6 +87,7 @@ struct NativeVideoPlayer: View {
         .onChange(of: presentationCoordinator.isPresented) { _, isPresented in
             Container.shared.mediaPlayerManager.reset()
             guard !isPresented else { return }
+            isBeingDismissedByTransition = true
             manager.stop()
         }
         .alert(
@@ -120,6 +126,13 @@ struct NativeVideoPlayer: View {
         }
         .onFinalDisappear {
             manager.stop()
+        }
+        // A stop that arrives from elsewhere (a parent stopping the video from
+        // their phone, or a lock) must close the player, not leave a spinner.
+        .onReceive(manager.$state) { newState in
+            if newState == .stopped, !isBeingDismissedByTransition {
+                router.dismiss()
+            }
         }
     }
 }

@@ -9,6 +9,7 @@
 import Defaults
 import FactoryKit
 import Foundation
+import UIKit
 
 /// Single source of truth for talking to the ClearFin companion server
 /// (the Flask app running on the Raspberry Pi alongside Jellyfin).
@@ -217,6 +218,115 @@ enum ClearFinService {
     /// and when the server can't be reached — callers that need to
     /// distinguish "nothing flagged" from "couldn't ask" must use
     /// `prepareFilteredCopy` instead, which throws.
+    // MARK: - Parent controls
+
+    /// The identity this device has to Jellyfin and to ClearFin.
+    static var deviceID: String {
+        "\(UIDevice.platform)_\(UIDevice.vendorUUIDString)"
+    }
+
+    struct LockStatus: Decodable, Sendable {
+        let locked: Bool
+        let message: String?
+    }
+
+    /// Whether a parent has locked this device. nil when the server can't be
+    /// reached, so the caller can keep what it last knew rather than guess.
+    static func lockStatus() async -> LockStatus? {
+        guard var components = URLComponents(string: "\(baseURLString)/api/control/lock") else { return nil }
+        components.queryItems = [URLQueryItem(name: "device", value: deviceID)]
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 6
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return try? JSONDecoder().decode(LockStatus.self, from: data)
+    }
+
+    struct KnownDevice: Decodable, Sendable, Identifiable {
+
+        let id: String
+        let lastUser: String?
+        let lastActivity: Double
+        let name: String
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id"
+            case lastUser = "LastUser"
+            case lastActivity = "LastActivity"
+            case name = "Name"
+        }
+    }
+
+    private struct KnownDevicesResponse: Decodable {
+
+        let items: [KnownDevice]
+
+        enum CodingKeys: String, CodingKey {
+            case items = "Items"
+        }
+    }
+
+    /// The Apple TVs the server has seen lately, with the names a parent gave them.
+    static func knownDevices() async -> [KnownDevice] {
+        guard let url = URL(string: "\(baseURLString)/api/devices") else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let decoded = try? JSONDecoder().decode(KnownDevicesResponse.self, from: data)
+        else { return [] }
+        return decoded.items
+    }
+
+    private struct LockListResponse: Decodable {
+
+        struct Entry: Decodable {
+            let id: String
+            let message: String
+
+            enum CodingKeys: String, CodingKey {
+                case id = "Id"
+                case message = "Message"
+            }
+        }
+
+        let items: [Entry]
+
+        enum CodingKeys: String, CodingKey {
+            case items = "Items"
+        }
+    }
+
+    /// Every device currently locked, as [device id: message]. Administrator only.
+    static func lockedDevices(accessToken: String) async -> [String: String] {
+        guard let url = URL(string: "\(baseURLString)/api/control/locks") else { return [:] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue(accessToken, forHTTPHeaderField: "X-Emby-Token")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let decoded = try? JSONDecoder().decode(LockListResponse.self, from: data)
+        else { return [:] }
+        return Dictionary(decoded.items.map { ($0.id, $0.message) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Locks or unlocks a device ("*" is every device). Administrator only.
+    @discardableResult
+    static func setLock(deviceID: String, locked: Bool, message: String, accessToken: String) async -> Bool {
+        guard let url = URL(string: "\(baseURLString)/api/control/lock") else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.timeoutInterval = 10
+        request.setValue(accessToken, forHTTPHeaderField: "X-Emby-Token")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["Id": deviceID, "Locked": locked, "Message": message])
+
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 204
+    }
+
     /// A stretch the viewer can jump over with a "Skip Intro" or "Skip
     /// Credits" button. Only an offer: nothing is cut or muted.
     struct SkipOffer: Decodable, Sendable, Equatable {

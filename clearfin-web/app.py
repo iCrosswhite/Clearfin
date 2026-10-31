@@ -142,6 +142,15 @@ def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        # Devices a parent has locked out. device_id '*' means every device.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS device_locks (
+                device_id  TEXT PRIMARY KEY,
+                locked     INTEGER NOT NULL DEFAULT 1,
+                message    TEXT,
+                updated_at REAL NOT NULL
+            )
+        """)
         # Names for the Apple TVs. They all call themselves "AppleTV" to Jellyfin,
         # so a notification can't say which room unless somebody tells us.
         conn.execute("""
@@ -2114,6 +2123,85 @@ def _session_watcher():
         except Exception as exc:
             print(f"[ClearFin] session check failed: {type(exc).__name__}: {exc}", flush=True)
         time.sleep(SESSION_POLL_SECONDS)
+
+
+# ── Locking a device out of the app ───────────────────────────────────────────
+#
+# DECISION (2026-10): a parent can lock an Apple TV (or every device) from the
+# iPhone. The apps ask this server whether they're locked every few seconds
+# while open, and again each time they open, and cover themselves with a lock
+# screen while the answer is yes. The apps remember the answer, so a TV that
+# loses the connection stays locked rather than quietly unlocking.
+#
+# Reading the lock state needs nothing (the TVs ask without signing in).
+# Changing it needs a Jellyfin administrator's token: the same login the
+# parent's phone already has, so there is no new password to manage.
+
+_admin_cache = {}       # token -> (checked_at, is_admin)
+
+
+def require_admin():
+    """True if the request carries a Jellyfin administrator's access token."""
+    token = request.headers.get("X-Emby-Token", "").strip()
+    if not token:
+        return False
+    now = time.time()
+    cached = _admin_cache.get(token)
+    if cached and now - cached[0] < 60:
+        return cached[1]
+    try:
+        r = requests.get(f"{JELLYFIN_URL}/Users/Me", headers={"X-Emby-Token": token}, timeout=8)
+        is_admin = r.status_code == 200 and bool(r.json().get("Policy", {}).get("IsAdministrator"))
+    except Exception:
+        is_admin = False
+    _admin_cache[token] = (now, is_admin)
+    return is_admin
+
+
+@app.route("/api/control/lock", methods=["GET"])
+def control_lock_status():
+    """What a device asks: am I locked, and what should the lock screen say?"""
+    device = request.args.get("device", "")
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT device_id, locked, message FROM device_locks WHERE device_id IN (?, '*') AND locked = 1",
+            (device,),
+        ).fetchall()
+    if not rows:
+        return jsonify({"locked": False})
+    # A lock set on this one device wins over the everyone-lock for the wording.
+    row = next((r for r in rows if r["device_id"] == device), rows[0])
+    return jsonify({"locked": True, "message": row["message"] or ""})
+
+
+@app.route("/api/control/locks", methods=["GET"])
+def control_lock_list():
+    if not require_admin():
+        return jsonify({"error": "administrator only"}), 403
+    with get_db() as conn:
+        rows = conn.execute("SELECT device_id, message FROM device_locks WHERE locked = 1").fetchall()
+    return jsonify({"Items": [{"Id": r["device_id"], "Message": r["message"] or ""} for r in rows]})
+
+
+@app.route("/api/control/lock", methods=["PUT"])
+def control_lock_set():
+    if not require_admin():
+        return jsonify({"error": "administrator only"}), 403
+    body = request.json or {}
+    device = str(body.get("Id", "")).strip()
+    if not device:
+        return jsonify({"error": "no device"}), 400
+    locked = 1 if body.get("Locked") else 0
+    message = str(body.get("Message", "")).strip()[:300]
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO device_locks (device_id, locked, message, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(device_id) DO UPDATE SET locked = excluded.locked, message = excluded.message, updated_at = excluded.updated_at",
+            (device, locked, message, time.time()),
+        )
+        conn.commit()
+    print(f"[ClearFin] {'LOCKED' if locked else 'unlocked'} {device}: {message}", flush=True)
+    return "", 204
 
 
 @app.route("/api/devices", methods=["GET"])

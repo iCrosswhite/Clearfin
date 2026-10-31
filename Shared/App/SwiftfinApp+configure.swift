@@ -48,5 +48,8 @@ extension SwiftfinApp {
         }
 
         ImagePipeline.shared = .Swiftfin.posters
+
+        // A parent's lock on this device (see DeviceLock).
+        Task { @MainActor in DeviceLock.shared.start() }
     }
 }

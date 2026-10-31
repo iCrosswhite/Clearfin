@@ -135,6 +135,17 @@ extension TabItem {
     }
 
     #if os(iOS)
+    /// The parent's tab: what's being watched, stop, message, lock.
+    static var controls: TabItem {
+        TabItem(
+            id: "controls",
+            title: "Controls",
+            systemImage: "shield.lefthalf.filled"
+        ) {
+            ControlsView()
+        }
+    }
+
     static var downloads: TabItem {
         TabItem(
             id: "downloads",

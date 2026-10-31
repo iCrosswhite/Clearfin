@@ -30,6 +30,11 @@ struct MainTabView: View {
             TabItem.search
             TabItem.media
             TabItem.downloads
+
+            // Only adults get the parent's tab; the Kids profile never sees it.
+            if Container.shared.userSessionManager().currentSession?.user.username != ParentalGate.kidsUsername {
+                TabItem.controls
+            }
         }
         #else
         TabCoordinator {

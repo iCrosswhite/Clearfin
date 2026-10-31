@@ -118,6 +118,7 @@ final class ServerSocketManager {
                 supportsMediaControl: true,
                 supportedCommands: [
                     .displayContent,
+                    .displayMessage,
                     .play,
                     .playMediaSource,
                     .playState,
