@@ -209,6 +209,10 @@
             flex: none; background: var(--accent); color: #fff; border: none; border-radius: 8px;
             padding: 10px 18px; font-size: 0.9rem; font-weight: 700; font-family: inherit; cursor: pointer; transition: background 0.15s;
         }
+        #keep-btn {
+            flex: none; background: var(--card); color: var(--text); border: none; border-radius: 8px;
+            padding: 10px 16px; font-size: 0.85rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
         #copy-btn:hover:not(:disabled) { background: var(--accent-hover); }
         #copy-btn:disabled { opacity: 0.5; cursor: default; }
         #copy-text { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.4; }
@@ -714,6 +718,7 @@
     <div id="copy-panel">
         <div id="copy-row">
             <button id="copy-btn" onclick="buildCopy()">Build now</button>
+            <button id="keep-btn" onclick="keepCopy()" style="display:none" title="Holds this copy for 4 more days so the automatic cleanup leaves it alone.">Keep 4 more days</button>
             <span id="copy-text">Checking…</span>
         </div>
         <div id="copy-bar"><div></div></div>
@@ -1746,8 +1751,10 @@
         if (st.state !== 'ready' && builtMode) toggleBuiltCopy();
 
         const keep = ' Unused copies are cleared automatically after 48 hours.';
+        document.getElementById('keep-btn').style.display = st.state === 'ready' ? 'inline-block' : 'none';
         if (st.state === 'ready') {
-            text.innerHTML = pill('ready', 'READY') + `The TV and iPhone will start right away. Built ${fmtBuilt(st.built_at)} · ${(st.size / 1e9).toFixed(1)} GB.` + keep;
+            text.innerHTML = pill('ready', 'READY') + `The TV and iPhone will start right away. Built ${fmtBuilt(st.built_at)} · ${(st.size / 1e9).toFixed(1)} GB. ` +
+                (st.clears_at ? `Will be cleared ${fmtBuilt(st.clears_at)} unless it is played before then.` : keep.trim());
         } else if (st.state === 'outdated') {
             text.innerHTML = pill('outdated', 'OUT OF DATE') + 'You’ve changed the edits since this was built. Rebuild so the TV starts right away (takes about 12 minutes).';
         } else if (st.state === 'none') {
@@ -1776,6 +1783,15 @@
         setCopyUI(st);
         refreshAudit();
         if (st.state === 'building' || st.state === 'queued') copyPollTimer = setTimeout(refreshCopy, 3000);
+    }
+
+    async function keepCopy() {
+        if (!currentItem) return;
+        try {
+            const res = await fetch(`/api/keep/${currentItem.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ days: 4 }) });
+            toast(res.ok ? 'Holding this copy for 4 more days ✓' : 'Could not hold it');
+        } catch { toast('Could not reach the Clearfin server'); }
+        refreshCopy();
     }
 
     async function buildCopy() {

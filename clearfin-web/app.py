@@ -2615,7 +2615,9 @@ def touch_filtered(filename):
     with get_db() as conn:
         conn.execute(
             "INSERT INTO filtered_use (filename, last_used) VALUES (?, ?) "
-            "ON CONFLICT(filename) DO UPDATE SET last_used = excluded.last_used",
+            # MAX: a copy being kept for later (last_used set ahead of now, see
+            # keep_copy) must not have its hold cut short by someone playing it.
+            "ON CONFLICT(filename) DO UPDATE SET last_used = MAX(filtered_use.last_used, excluded.last_used)",
             (filename, now),
         )
         conn.commit()
@@ -2675,11 +2677,42 @@ def filtered_status(item_id):
     path = FILTERED_DIR / name
     if path.exists():
         st = path.stat()
-        return jsonify({"state": "ready", "url": f"/api/filtered/{name}", "size": st.st_size, "built_at": st.st_mtime})
+        with get_db() as conn:
+            row = conn.execute("SELECT last_used FROM filtered_use WHERE filename = ?", (name,)).fetchone()
+        last_used = row["last_used"] if row else st.st_mtime
+        return jsonify({
+            "state": "ready", "url": f"/api/filtered/{name}", "size": st.st_size, "built_at": st.st_mtime,
+            # When the automatic cleanup would remove it if nobody plays it before then.
+            "clears_at": last_used + UNUSED_LIMIT_SECONDS,
+        })
     if error:
         return jsonify({"state": "error", "error": error})
     others = [p for p in FILTERED_DIR.glob(f"{item_id}-*.mp4") if FILTERED_NAME_RE.match(p.name)]
     return jsonify({"state": "outdated" if others else "none"})
+
+
+@app.route("/api/keep/<item_id>", methods=["POST"])
+def keep_copy(item_id):
+    """
+    Holds the movie's built copy for `days` more days (default 4) from now, so
+    the 48-hour cleanup doesn't remove it between viewings of a movie that is
+    taking a few evenings. Playing it never shortens the hold.
+    """
+    days = min(max(float((request.get_json(silent=True) or {}).get("days", 4)), 0.5), 30)
+    name = current_filtered_name(item_id)
+    if name is None or not (FILTERED_DIR / name).exists():
+        return jsonify({"error": "There is no built copy to keep."}), 404
+    until = time.time() + days * 86400
+    with get_db() as conn:
+        # The cleanup compares idle time with the 48-hour limit, so setting
+        # "last used" ahead of now is how a longer hold is expressed.
+        conn.execute(
+            "INSERT INTO filtered_use (filename, last_used) VALUES (?, ?) "
+            "ON CONFLICT(filename) DO UPDATE SET last_used = MAX(filtered_use.last_used, excluded.last_used)",
+            (name, until - UNUSED_LIMIT_SECONDS),
+        )
+        conn.commit()
+    return jsonify({"keeps_until": until})
 
 
 @app.route("/api/build/<item_id>", methods=["POST"])
