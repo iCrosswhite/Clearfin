@@ -56,19 +56,6 @@ struct NativeVideoPlayer: View {
             // the manager has already reached `.playback` — the player view
             // exists, it just has nothing to show yet.
             #if os(iOS)
-            // A thin line along the very bottom edge: how far you've watched
-            // (bright) and how much is downloaded ahead (dim), so a stall that's
-            // about to happen shows up beforehand. Sits outside the system
-            // controls. Not on Apple TV: it stayed on screen the whole movie, and
-            // the system scrubber there can't be given a loaded-ahead layer.
-            PlaybackEdgeLine(
-                seconds: manager.secondsBox,
-                buffered: proxy.bufferedSeconds,
-                runtime: manager.item.runtime
-            )
-            #endif
-
-            #if os(iOS)
             // iPhone/iPad have no system skip button, so draw one over the video.
             SkipOfferOverlay(offer: proxy.activeSkip) { offer in
                 proxy.skip(offer)
@@ -138,42 +125,6 @@ struct NativeVideoPlayer: View {
                 router.dismiss()
             }
         }
-    }
-}
-
-/// Played and buffered progress as a hairline at the bottom of the screen.
-private struct PlaybackEdgeLine: View {
-
-    @ObservedObject
-    var seconds: PublishedBox<Duration>
-    @ObservedObject
-    var buffered: PublishedBox<Duration>
-    let runtime: Duration?
-
-    private func fraction(_ value: Duration) -> CGFloat {
-        guard let runtime, runtime > .zero else { return 0 }
-        let f = value.seconds / runtime.seconds
-        return f.isFinite ? CGFloat(min(max(f, 0), 1)) : 0
-    }
-
-    var body: some View {
-        VStack {
-            Spacer()
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(.white.opacity(0.18))
-                    Rectangle()
-                        .fill(.white.opacity(0.45))
-                        .frame(width: geometry.size.width * fraction(buffered.value))
-                    Rectangle()
-                        .fill(.white.opacity(0.95))
-                        .frame(width: geometry.size.width * fraction(seconds.value))
-                }
-            }
-            .frame(height: 3)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 }
 
