@@ -55,14 +55,18 @@ struct NativeVideoPlayer: View {
             // sits outside the state switch because the build happens after
             // the manager has already reached `.playback` — the player view
             // exists, it just has nothing to show yet.
+            #if os(iOS)
             // A thin line along the very bottom edge: how far you've watched
             // (bright) and how much is downloaded ahead (dim), so a stall that's
-            // about to happen shows up beforehand. Sits outside the system controls.
+            // about to happen shows up beforehand. Sits outside the system
+            // controls. Not on Apple TV: it stayed on screen the whole movie, and
+            // the system scrubber there can't be given a loaded-ahead layer.
             PlaybackEdgeLine(
                 seconds: manager.secondsBox,
                 buffered: proxy.bufferedSeconds,
                 runtime: manager.item.runtime
             )
+            #endif
 
             #if os(iOS)
             // iPhone/iPad have no system skip button, so draw one over the video.
