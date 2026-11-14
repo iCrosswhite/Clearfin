@@ -561,6 +561,25 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
         else:
             ranges.append((start, end))
 
+    # Check there is room before spending twelve minutes finding out there isn't.
+    # The most space a build needs at once is about twice the movie (the muted
+    # copy plus the trimmed parts, or the parts plus the joined file); with only
+    # mutes, no cutting, it is the movie once. Without this a full drive showed
+    # up as "ffmpeg returned exit status 228".
+    try:
+        source_bytes = os.path.getsize(local_path)
+    except OSError:
+        source_bytes = 0
+    free_bytes = shutil.disk_usage(FILTERED_DIR).free
+    factor = 1.15 if (mutes and not ranges) else 2.15
+    needed_bytes = int(source_bytes * factor) + (1 << 30)
+    if source_bytes and free_bytes < needed_bytes:
+        raise RuntimeError(
+            f"Not enough disk space to build this copy: it needs about {needed_bytes / 1e9:.0f} GB free "
+            f"and only {free_bytes / 1e9:.0f} GB is. Press \u201cDone reviewing\u201d on movies you've finished "
+            f"(each review file is 5\u201313 GB), or free up space on the media drive."
+        )
+
     build_started = time.monotonic()
     print(f"[ClearFin] starting build for {item_id} -> {out_path.name}", flush=True)
 
@@ -659,6 +678,14 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
             completed_weight += MUTE_WEIGHT
             report("Muted audio")
 
+            if not ranges:
+                # Nothing to cut: the muted file is already the finished copy.
+                # (Trimming and joining it would only make two more full copies.)
+                os.replace(muted_path, out_path)
+                _set_build_progress(item_id, percent=100, label="Finished")
+                print(f"[ClearFin] build for {item_id} finished (mutes only) in {time.monotonic() - build_started:.1f}s", flush=True)
+                return out_path
+
         for i, (a, b) in enumerate(keep_ranges):
             if b - a < 0.5:
                 completed_weight += 1
@@ -687,6 +714,14 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
         if not part_paths:
             raise RuntimeError("no keep ranges produced")
 
+        # The muted copy has been cut into parts; it is a full movie's worth of
+        # disk that nothing needs any more.
+        if source_path != local_path:
+            try:
+                os.unlink(source_path)
+            except OSError:
+                pass
+
         list_file = tmp / "list.txt"
         list_file.write_text("".join(f"file '{p}'\n" for p in part_paths))
 
@@ -700,6 +735,13 @@ def _build_filtered_file_locked(item_id, local_path, duration, segments, out_pat
 
         completed_weight += 1
         report("Joined scenes")
+
+        # Likewise the parts: the joined file replaces them.
+        for part in part_paths:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
 
         # Audio was already muted before the cuts, so the joined file is the
         # finished article — nothing left to do but publish it.
