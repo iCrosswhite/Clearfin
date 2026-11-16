@@ -444,6 +444,39 @@ def run_job(job, base, handler):
                 pass
 
 
+BACKUP_COPY_DIR = Path.home() / "Developer" / "Clearfin-backups" / "server"
+BACKUP_COPY_STAMP = BACKUP_COPY_DIR / ".last-copy"
+BACKUP_COPIES_KEPT = 30
+
+
+def copy_server_backup():
+    """
+    Once a day, keeps a copy of the server's marks (by movie file path, so they
+    survive a Jellyfin change) and its database on this Mac, so every mark
+    exists in two places, not only on the Pi.
+    """
+    BACKUP_COPY_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        if time.time() - float(BACKUP_COPY_STAMP.read_text()) < 20 * 3600:
+            return
+    except (OSError, ValueError):
+        pass
+
+    stamp = time.strftime("%Y%m%d-%H%M")
+    marks = requests.get(f"{SERVER}/api/backup/marks", timeout=60)
+    marks.raise_for_status()
+    (BACKUP_COPY_DIR / f"marks-{stamp}.json").write_bytes(marks.content)
+    database = requests.get(f"{SERVER}/api/backup/db", timeout=120)
+    database.raise_for_status()
+    (BACKUP_COPY_DIR / f"segments-{stamp}.db").write_bytes(database.content)
+
+    for pattern in ("marks-*.json", "segments-*.db"):
+        for old in sorted(BACKUP_COPY_DIR.glob(pattern))[:-BACKUP_COPIES_KEPT]:
+            old.unlink(missing_ok=True)
+    BACKUP_COPY_STAMP.write_text(str(time.time()))
+    log(f"Copied the server's marks backup to {BACKUP_COPY_DIR}")
+
+
 def pick_server():
     """Switches SERVER to the first address that answers. Called when the current one stops."""
     global SERVER
@@ -477,6 +510,10 @@ def main():
             if r.status_code == 200:
                 run_job(r.json(), "credits", credits_job)
                 continue
+            try:
+                copy_server_backup()
+            except Exception as exc:
+                log(f"Backup copy skipped: {type(exc).__name__}: {exc}")
             failures = 0
         except requests.RequestException:
             failures += 1

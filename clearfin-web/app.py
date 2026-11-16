@@ -251,9 +251,22 @@ with app.app_context():
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+def jf_auth(token):
+    """
+    Jellyfin's current way to present an access token or API key.
+
+    DECISION (2026-11): Jellyfin 12 stops reading the older X-Emby-Token header
+    ("legacy authorization" is switched off by default there, including on
+    upgraded servers). The Authorization header below works on 10.11 as well
+    (checked against this server), so using it now means the upgrade can't
+    cut Clearfin off from Jellyfin.
+    """
+    return {"Authorization": f'MediaBrowser Token="{token}"'}
+
+
 def jf_headers():
     return {
-        "X-Emby-Token": JELLYFIN_API_KEY,
+        **jf_auth(JELLYFIN_API_KEY),
         "Content-Type": "application/json",
     }
 
@@ -838,7 +851,7 @@ def episodes(series_id):
 def image(item_id):
     r = requests.get(
         f"{JELLYFIN_URL}/Items/{item_id}/Images/Primary",
-        headers={"X-Emby-Token": JELLYFIN_API_KEY},
+        headers=jf_auth(JELLYFIN_API_KEY),
         params={"maxHeight": 300, "maxWidth": 200, "quality": 90},
         timeout=10,
     )
@@ -1986,6 +1999,171 @@ def credits_complete(item_id):
     return jsonify({"added": added})
 
 
+# ── Backups of every mark, safe from Jellyfin changes ──────────────────────────
+#
+# DECISION (2026-11): all marks and skip buttons are filed under Jellyfin's
+# internal ID for each movie. If an upgrade ever changed those IDs, the marks
+# would still be in the database but attached to movies that no longer exist.
+# So every night each marked movie is also written down by its FILE PATH, title
+# and year, which Jellyfin upgrades don't touch, alongside a copy of the
+# database. /api/admin/relink uses the file paths to re-attach everything to
+# whatever IDs Jellyfin gives the movies afterwards.
+
+BACKUP_DIR = FILTERED_DIR / "_backups"
+BACKUP_KEEP = 30
+BACKUP_HOUR_UTC = 9            # about 4 in the morning at home
+
+
+def _item_details(ids):
+    """{id: {path, name, year, type, runtime_ticks}} from Jellyfin, for ids."""
+    out = {}
+    ids = list(ids)
+    for i in range(0, len(ids), 40):
+        chunk = ids[i:i + 40]
+        r = requests.get(
+            f"{JELLYFIN_URL}/Items", headers=jf_headers(), timeout=30,
+            params={"Ids": ",".join(chunk), "Fields": "Path,ProductionYear,RunTimeTicks", "Recursive": "true"},
+        )
+        r.raise_for_status()
+        for it in r.json().get("Items", []):
+            out[it["Id"]] = {
+                "path": it.get("Path"), "name": it.get("Name"), "year": it.get("ProductionYear"),
+                "type": it.get("Type"), "runtime_ticks": it.get("RunTimeTicks"),
+                "series": it.get("SeriesName"), "season": it.get("ParentIndexNumber"), "episode": it.get("IndexNumber"),
+            }
+    return out
+
+
+def export_marks():
+    """Everything a person made or confirmed, by file path as well as by ID."""
+    with get_db() as conn:
+        segments = [dict(r) for r in conn.execute("SELECT * FROM segments")]
+        offers = [dict(r) for r in conn.execute("SELECT * FROM skip_offers")]
+        names = [dict(r) for r in conn.execute("SELECT * FROM device_names")]
+        locks = [dict(r) for r in conn.execute("SELECT * FROM device_locks")]
+    ids = sorted({r["item_id"] for r in segments} | {r["item_id"] for r in offers})
+    try:
+        details = _item_details(ids)
+    except Exception as exc:
+        details = {}
+        print(f"[ClearFin] backup: could not read Jellyfin details: {exc}", flush=True)
+
+    items = []
+    for item_id in ids:
+        d = details.get(item_id, {})
+        items.append({
+            "item_id": item_id, **d,
+            "segments": [r for r in segments if r["item_id"] == item_id],
+            "skip_offers": [r for r in offers if r["item_id"] == item_id],
+        })
+    return {
+        "exported_at": time.time(), "format": 1,
+        "jellyfin_url": JELLYFIN_URL,
+        "items": items, "device_names": names, "device_locks": locks,
+    }
+
+
+def write_backup():
+    """Writes tonight's export and a snapshot of the database; keeps the last few weeks."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M")
+    export_path = BACKUP_DIR / f"marks-{stamp}.json"
+    export_path.write_text(json.dumps(export_marks(), indent=1))
+    db_path = BACKUP_DIR / f"segments-{stamp}.db"
+    with get_db() as source:
+        target = sqlite3.connect(str(db_path))
+        source.backup(target)
+        target.close()
+    for pattern in ("marks-*.json", "segments-*.db"):
+        for old in sorted(BACKUP_DIR.glob(pattern))[:-BACKUP_KEEP]:
+            old.unlink(missing_ok=True)
+    print(f"[ClearFin] backup written: {export_path.name}", flush=True)
+    return export_path, db_path
+
+
+def _backup_loop():
+    last_day = None
+    while True:
+        now = time.gmtime()
+        if now.tm_hour >= BACKUP_HOUR_UTC and last_day != now.tm_yday:
+            try:
+                write_backup()
+                last_day = now.tm_yday
+            except Exception as exc:
+                print(f"[ClearFin] backup failed: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(600)
+
+
+@app.route("/api/backup/marks", methods=["GET"])
+def backup_marks_download():
+    """The export as it is right now (also what the Mac keeps a daily copy of)."""
+    return jsonify(export_marks())
+
+
+@app.route("/api/backup/db", methods=["GET"])
+def backup_db_download():
+    """A consistent snapshot of the whole database."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    snapshot = BACKUP_DIR / "segments-now.db"
+    with get_db() as source:
+        target = sqlite3.connect(str(snapshot))
+        source.backup(target)
+        target.close()
+    return Response(snapshot.read_bytes(), mimetype="application/octet-stream")
+
+
+@app.route("/api/backup/now", methods=["POST"])
+def backup_now():
+    export_path, db_path = write_backup()
+    return jsonify({"export": export_path.name, "database": db_path.name})
+
+
+@app.route("/api/admin/relink", methods=["POST"])
+def admin_relink():
+    """
+    Re-attaches marks to movies by FILE PATH, for after Jellyfin hands out new
+    IDs. Compares the newest backup with what Jellyfin has now; ?dry=0 applies
+    it (default is a dry run that changes nothing). Administrator only.
+    """
+    if not require_admin():
+        return jsonify({"error": "administrator only"}), 403
+    apply = request.args.get("dry", "1") == "0"
+    files = sorted(BACKUP_DIR.glob("marks-*.json"))
+    if not files:
+        return jsonify({"error": "no backup to relink from"}), 404
+    data = json.loads(files[-1].read_text())
+
+    r = requests.get(
+        f"{JELLYFIN_URL}/Items", headers=jf_headers(), timeout=120,
+        params={"Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path", "Limit": "20000"},
+    )
+    r.raise_for_status()
+    by_path = {it["Path"]: it["Id"] for it in r.json().get("Items", []) if it.get("Path")}
+    current_ids = set(by_path.values())
+
+    same, moved, lost = [], [], []
+    for item in data["items"]:
+        old_id, path = item["item_id"], item.get("path")
+        if old_id in current_ids:
+            same.append(old_id)
+        elif path and path in by_path:
+            moved.append((old_id, by_path[path], item.get("name")))
+        else:
+            lost.append({"item_id": old_id, "name": item.get("name"), "path": path})
+
+    if apply and moved:
+        with get_db() as conn:
+            for old_id, new_id, _ in moved:
+                for table in ("segments", "skip_offers", "segment_trash"):
+                    conn.execute(f"UPDATE {table} SET item_id = ? WHERE item_id = ?", (new_id, old_id))
+            conn.commit()
+    return jsonify({
+        "applied": apply, "backup": files[-1].name,
+        "unchanged": len(same), "to_relink": len(moved), "cannot_find": lost,
+        "relinked": [{"from": a, "to": b, "name": n} for a, b, n in moved],
+    })
+
+
 # ── "An Apple TV is watching…" notifications ──────────────────────────────────
 #
 # DECISION (2026-10): the server watches Jellyfin's list of active sessions
@@ -2204,7 +2382,7 @@ def require_admin():
     if cached and now - cached[0] < 60:
         return cached[1]
     try:
-        r = requests.get(f"{JELLYFIN_URL}/Users/Me", headers={"X-Emby-Token": token}, timeout=8)
+        r = requests.get(f"{JELLYFIN_URL}/Users/Me", headers=jf_auth(token), timeout=8)
         is_admin = r.status_code == 200 and bool(r.json().get("Policy", {}).get("IsAdministrator"))
     except Exception:
         is_admin = False
@@ -2920,6 +3098,7 @@ def start_background_threads():
     threading.Thread(target=_build_worker, daemon=True).start()
     threading.Thread(target=_cleanup_loop, daemon=True).start()
     threading.Thread(target=_session_watcher, daemon=True).start()
+    threading.Thread(target=_backup_loop, daemon=True).start()
 
 
 if __name__ == "__main__":
