@@ -97,6 +97,7 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     private var statusObserver: NSKeyValueObservation!
     private var timeControlStatusObserver: NSKeyValueObservation!
     private var loadedTimeRangesObserver: NSKeyValueObservation?
+    private var playedToEndObserver: NSObjectProtocol?
 
     /// Non-nil while a slow connection is being played from the on-device
     /// copy (see `ClearFinPrefetch`). Removed when playback ends.
@@ -215,6 +216,17 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
         }
         activeSkip.value = nil
         setSeconds(.seconds(max(0, target)))
+    }
+
+    private func playbackReachedEnd() {
+        guard let manager else { return }
+        // The manager only treats an ending as natural when the position is at
+        // the runtime; a filtered copy's last reported position can fall a
+        // little short of it (skipped credits, cut scenes), so say so plainly.
+        if let runtime = manager.item.runtime {
+            manager.seconds = runtime
+        }
+        manager.ended()
     }
 
     /// Reads how much of the current item is downloaded past the playhead.
@@ -491,6 +503,10 @@ extension AVMediaPlayerProxy {
             self.timeControlStatusObserver = nil
         }
 
+        if let playedToEndObserver {
+            NotificationCenter.default.removeObserver(playedToEndObserver)
+            self.playedToEndObserver = nil
+        }
         loadedTimeRangesObserver?.invalidate()
         loadedTimeRangesObserver = nil
         bufferedSeconds.value = .zero
@@ -565,6 +581,22 @@ extension AVMediaPlayerProxy {
                 let offers = await ClearFinService.skipOffers(itemID: itemID)
                 await MainActor.run { self?.skipOffers = offers }
             }
+        }
+
+        // This player never told the app the movie had ended (only the VLC one
+        // did), so at the end of a film nothing closed the player and Apple's
+        // controls were left to start it over. Report the ending, which closes
+        // the player and goes back to the movie's page (or on to the next episode).
+        player.actionAtItemEnd = .pause
+        if let playedToEndObserver {
+            NotificationCenter.default.removeObserver(playedToEndObserver)
+        }
+        playedToEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: newAVPlayerItem,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.playbackReachedEnd() }
         }
 
         loadedTimeRangesObserver?.invalidate()
