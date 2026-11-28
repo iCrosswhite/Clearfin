@@ -34,8 +34,16 @@ struct ClearfinFlatButtonStyle: ButtonStyle {
     /// deliberately soft corner.
     var cornerRadius: CGFloat = ClearfinTheme.buttonRadius
 
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    /// Fill the whole thing as an oval instead of a rounded rectangle, for
+    /// buttons that are themselves ovals (the Genres and Studios pills): the
+    /// focus highlight has to be the same shape as the button, or a box shows
+    /// around it.
+    var isCapsule: Bool = false
+
+    private var shape: SwiftUI.AnyShape {
+        isCapsule
+            ? SwiftUI.AnyShape(Capsule())
+            : SwiftUI.AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
     func makeBody(configuration: Configuration) -> some View {

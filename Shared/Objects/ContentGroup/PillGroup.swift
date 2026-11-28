@@ -91,16 +91,21 @@ struct PillGroup<Element: Displayable>: ContentGroup {
             }
             .font(.callout)
             .fontWeight(.semibold)
-            .labelStyle(CapsuleLabelStyle())
             #if os(tvOS)
-                .buttonStyle(
-                    ClearfinFlatButtonStyle(isFocused: focusedElement == element.displayTitle)
-                )
-                .focused($focusedElement, equals: element.displayTitle)
+                // The oval is the button style's own fill (so the highlight is an
+                // oval too); the label only supplies the padding. The glass oval
+                // that CapsuleLabelStyle draws would otherwise sit inside a
+                // rectangular highlight.
+                    .labelStyle(FlatPillLabelStyle())
+                    .buttonStyle(
+                        ClearfinFlatButtonStyle(isFocused: focusedElement == element.displayTitle, isCapsule: true)
+                    )
+                    .focused($focusedElement, equals: element.displayTitle)
             #else
-                .foregroundStyle(.primary, .secondary)
-                .buttonBorderShape(.capsule)
-                .buttonStyle(.card)
+                    .labelStyle(CapsuleLabelStyle())
+                    .foregroundStyle(.primary, .secondary)
+                    .buttonBorderShape(.capsule)
+                    .buttonStyle(.card)
             #endif
         }
 
@@ -132,3 +137,17 @@ struct PillGroup<Element: Displayable>: ContentGroup {
         }
     }
 }
+
+#if os(tvOS)
+/// Icon and title with the pill's padding, and nothing drawn behind them.
+private struct FlatPillLabelStyle: LabelStyle {
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon
+            configuration.title
+        }
+        .padding(CapsuleLabelStyle.defaultInsets)
+    }
+}
+#endif

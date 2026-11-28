@@ -13,6 +13,7 @@ import AVFoundation
 import AVKit
 import Combine
 import Defaults
+import FactoryKit
 import Foundation
 @preconcurrency import JellyfinAPI
 import SwiftUI
@@ -216,6 +217,12 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
         }
         activeSkip.value = nil
         setSeconds(.seconds(max(0, target)))
+    }
+
+    /// Whether this proxy is still the one whose playback is wanted.
+    var isCurrentPlayback: Bool {
+        guard let manager, manager.state != .stopped else { return false }
+        return manager === Container.shared.mediaPlayerManager()
     }
 
     private func playbackReachedEnd() {
@@ -525,8 +532,13 @@ extension AVMediaPlayerProxy {
 
         let newAVPlayerItem = await makePlayerItem(for: item)
 
-        // The viewer may have closed the player during a long wait.
-        guard manager?.state != .stopped else {
+        // The viewer may have closed the player during a long wait (building the
+        // filtered copy, waiting on a slow connection) and may even have started
+        // something else since. A playback that has been abandoned or replaced
+        // must not start now: it would play underneath whatever is on screen.
+        // (A manager that is gone altogether counts as abandoned; checking only
+        // for "stopped" let exactly that case through.)
+        guard isCurrentPlayback else {
             prefetchProxy?.stop()
             prefetchProxy = nil
             return

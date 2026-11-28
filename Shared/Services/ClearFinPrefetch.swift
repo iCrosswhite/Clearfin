@@ -37,7 +37,7 @@ enum ClearFinPrefetch {
             url: url,
             duration: duration,
             start: start,
-            isCancelled: { Task.isCancelled || manager?.state == .stopped },
+            isCancelled: { Task.isCancelled || manager == nil || manager?.state == .stopped },
             startNowRequested: { manager?.clearFinStartNowRequested == true },
             report: { status in
                 manager?.clearFinBuildProgress = status.map {
