@@ -300,6 +300,24 @@
         .device-row .device-info { flex: 1; color: var(--text-secondary); }
         .device-row input { width: 170px; background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 0.82rem; font-family: inherit; }
 
+        /* ── Disk space ── */
+        #storage-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-top: 28px; }
+        #storage-panel h3 { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-secondary); margin-bottom: 4px; }
+        #storage-free { font-size: 0.95rem; font-weight: 700; margin: 4px 0 2px; }
+        #storage-free.low { color: var(--mute); }
+        #storage-bar { height: 6px; background: var(--card); border-radius: 3px; overflow: hidden; margin: 6px 0 10px; }
+        #storage-bar > div { height: 100%; background: var(--accent); }
+        #storage-note { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.4; margin-bottom: 8px; }
+        .storage-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--card); font-size: 0.82rem; }
+        .storage-row .storage-info { flex: 1; min-width: 0; }
+        .storage-row .storage-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .storage-row .storage-sub { color: var(--text-secondary); font-size: 0.74rem; }
+        .storage-row button {
+            background: var(--card); color: var(--text); border: none; border-radius: 6px; padding: 7px 14px;
+            font-size: 0.8rem; font-weight: 700; font-family: inherit; cursor: pointer;
+        }
+        .storage-row button:hover { background: var(--danger); color: #fff; }
+
         /* ── Undo delete ── */
         #undo-row { display: none; align-items: center; gap: 12px; margin: -4px 0 12px; }
         #undo-btn {
@@ -656,6 +674,13 @@
         <button id="queue-clear" onclick="clearFinishedJobs()" title="Forgets finished and failed jobs. Marks that were found are kept.">Clear finished</button>
     </div>
     <div id="queue-list"></div>
+    <div id="storage-panel">
+        <h3>Disk space</h3>
+        <div id="storage-free">Checking…</div>
+        <div id="storage-bar"><div></div></div>
+        <div id="storage-note">Review files are copies made for watching a movie in this web page while you check its marks. They are big (5–17 GB) and can be made again whenever you review the movie, so it's safe to delete them once you're done.</div>
+        <div id="storage-list"></div>
+    </div>
     <div id="device-panel">
         <h3>Apple TV names</h3>
         <p>Each Apple TV tells the server only “AppleTV”. Name them here so the notification on your phone can say which room (for example “Master Bedroom”). Tip: play something on one TV, then look for the one used most recently.</p>
@@ -1269,6 +1294,7 @@
             const st = await (await fetch(`/api/preview/${id}/status`)).json();
             if (currentItem && currentItem.id === id) {
                 document.getElementById('done-review-btn').style.display = st.state === 'ready' ? 'inline-block' : 'none';
+                if (st.state === 'ready' && st.size) document.getElementById('done-review-btn').textContent = `Delete review file (${gb(st.size)})`;
             }
         } catch (_) {}
     }
@@ -2022,6 +2048,38 @@
         if (queueOpen && dragId === null) renderQueue();
     }
 
+    function gb(bytes) { return (bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1) + ' GB'; }
+
+    async function refreshStorage() {
+        let d;
+        try { d = await (await fetch('/api/storage')).json(); } catch { return; }
+        const free = document.getElementById('storage-free');
+        free.textContent = `${gb(d.free)} free of ${gb(d.total)}`;
+        free.classList.toggle('low', d.free < 40e9);
+        document.getElementById('storage-bar').firstElementChild.style.width = Math.min(100, (1 - d.free / d.total) * 100) + '%';
+
+        const rows = [];
+        d.reviews.forEach(r => rows.push(`
+            <div class="storage-row">
+                <div class="storage-info"><div class="storage-name">${esc(r.name)}</div>
+                    <div class="storage-sub">Review file · ${gb(r.size)} · last played ${new Date(r.last_played * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}</div></div>
+                <button data-del-review="${r.item_id}" data-size="${r.size}">Delete</button>
+            </div>`));
+        d.copies.forEach(c => rows.push(`
+            <div class="storage-row">
+                <div class="storage-info"><div class="storage-name">${esc(c.name)}</div>
+                    <div class="storage-sub">Filtered copy${c.current ? '' : ' (out of date)'} · ${gb(c.size)} · cleared ${new Date(c.clears_at * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} unless played</div></div>
+            </div>`));
+        const list = document.getElementById('storage-list');
+        list.innerHTML = rows.length ? rows.join('') : '<div style="padding-top:6px;color:var(--text-secondary);font-size:0.8rem">No review files or copies are using space right now.</div>';
+        list.querySelectorAll('[data-del-review]').forEach(btn => btn.onclick = async () => {
+            btn.disabled = true;
+            await fetch(`/api/preview/${btn.dataset.delReview}`, { method: 'DELETE' });
+            toast(`Review file deleted — ${gb(Number(btn.dataset.size))} freed`);
+            refreshStorage();
+        });
+    }
+
     async function refreshDevices() {
         let items = [];
         try { items = (await (await fetch('/api/devices')).json()).Items || []; } catch { return; }
@@ -2053,6 +2111,7 @@
         document.getElementById('tab-queue').classList.add('active');
         refreshQueue();
         refreshDevices();
+        refreshStorage();
         clearInterval(queueTimer);
         queueTimer = setInterval(refreshQueue, 3000);
     }

@@ -2479,6 +2479,32 @@ def control_lock_set():
     return "", 204
 
 
+@app.route("/api/storage", methods=["GET"])
+def storage_overview():
+    """Free space on the media drive, and the files Clearfin keeps on it that can be removed."""
+    usage = shutil.disk_usage(FILTERED_DIR)
+    with get_db() as conn:
+        used = {r["filename"]: r["last_used"] for r in conn.execute("SELECT filename, last_used FROM filtered_use")}
+
+    reviews, copies = [], []
+    for p in sorted(PREVIEW_DIR.glob("*-preview.mp4")):
+        reviews.append({"item_id": p.name.split("-")[0], "size": p.stat().st_size,
+                        "last_played": used.get(f"previews/{p.name}", p.stat().st_mtime)})
+    for p in sorted(FILTERED_DIR.glob("*.mp4")):
+        m = FILTERED_NAME_RE.match(p.name)
+        if m:
+            copies.append({"item_id": m.group(1), "size": p.stat().st_size,
+                           "clears_at": used.get(p.name, p.stat().st_mtime) + UNUSED_LIMIT_SECONDS,
+                           "current": p.name == current_filtered_name(m.group(1))})
+    try:
+        details = _item_details({e["item_id"] for e in reviews + copies})
+    except Exception:
+        details = {}
+    for e in reviews + copies:
+        e["name"] = (details.get(e["item_id"]) or {}).get("name") or e["item_id"]
+    return jsonify({"free": usage.free, "total": usage.total, "reviews": reviews, "copies": copies})
+
+
 @app.route("/api/devices", methods=["GET"])
 def devices_list():
     """The Apple TVs Jellyfin has seen lately, with the names given to them."""
@@ -2681,7 +2707,11 @@ def preview_status(item_id):
         return jsonify({"state": "error", "error": "source file not found on the server"}), 200
 
     if preview_path(item_id).exists():
-        return jsonify({"state": "ready"})
+        try:
+            size = preview_path(item_id).stat().st_size
+        except OSError:
+            size = 0
+        return jsonify({"state": "ready", "size": size})
 
     state = get_preview_state(item_id)
 
