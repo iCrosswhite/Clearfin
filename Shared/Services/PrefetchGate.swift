@@ -43,11 +43,15 @@ enum PrefetchGate {
         case cancelled
     }
 
+    /// How far ahead the rolling cushion keeps, in seconds of the movie.
+    static let cushionSeconds = 600.0
+
     @MainActor
     static func run(
         url: URL,
         duration: Double,
         start: Double,
+        cushion: Bool = false,
         isCancelled: @escaping () -> Bool,
         startNowRequested: @escaping () -> Bool,
         report: @escaping (Status?) -> Void,
@@ -62,12 +66,27 @@ enum PrefetchGate {
         let bitrate = Double(size) / duration // bytes per second of movie
         log("connection \(Int(measured / 1024)) KB/s, movie needs \(Int(bitrate / 1024)) KB/s")
 
-        if measured >= bitrate * directPlaybackMargin {
-            return .direct
-        }
-
         let startFraction = min(max(start / duration, 0), 0.98)
         let startOffset = Int64(Double(size) * startFraction)
+
+        if measured >= bitrate * directPlaybackMargin {
+            // Fast enough to start straight away. Where a cushion is wanted
+            // (the Apple TVs), play through the local copy anyway, which keeps
+            // about ten minutes downloaded ahead, so a slow patch on the
+            // network is ridden out instead of showing a spinner.
+            guard cushion else { return .direct }
+
+            PrefetchProxy.clearStaleFiles()
+            let cushionProxy = PrefetchProxy(remoteURL: url, size: size)
+            do {
+                try await cushionProxy.start(startOffset: startOffset, window: Int64(bitrate * cushionSeconds))
+            } catch {
+                cushionProxy.stop()
+                return .direct
+            }
+            log("cushion on: keeping about \(Int(cushionSeconds / 60)) minutes ahead")
+            return .prefetch(cushionProxy)
+        }
         let playTime = duration * (1 - startFraction)
         let headStartBytes = Int64(bitrate * minimumHeadStartSeconds)
 

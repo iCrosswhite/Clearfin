@@ -261,6 +261,20 @@ enum ClearFinService {
         _ = try? await URLSession.shared.data(for: request)
     }
 
+    /// One freeze of the picture mid-movie, for the server's stall log.
+    static func reportStall(itemID: String, position: Double, seconds: Double, ahead: Double, mode: String) async {
+        guard let url = URL(string: "\(baseURLString)/api/control/stall") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "Device": deviceID, "Item": itemID, "Position": position,
+            "Seconds": seconds, "Ahead": ahead, "Mode": mode,
+        ])
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
     struct PlayTimeline: Decodable, Sendable {
 
         let mode: String

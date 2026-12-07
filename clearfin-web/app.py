@@ -171,6 +171,20 @@ def init_db():
                 name      TEXT NOT NULL
             )
         """)
+        # Times playback froze mid-movie (the spinner), reported by the apps, so
+        # patchy Wi-Fi or a slow file can be told apart later.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS stall_log (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                item_id   TEXT NOT NULL,
+                at        REAL NOT NULL,
+                position  REAL,
+                seconds   REAL,
+                ahead     REAL,
+                mode      TEXT
+            )
+        """)
         # "Skip intro" / "Skip credits" buttons offered during playback. Kept apart
         # from `segments` on purpose: those are cut or muted automatically by
         # the filtered copy and by every app, while these are only offered.
@@ -2422,6 +2436,45 @@ def control_mode_report():
         )
         conn.commit()
     return "", 204
+
+
+@app.route("/api/control/stall", methods=["POST"])
+def control_stall_report():
+    """The app says playback froze for a while mid-movie."""
+    body = request.json or {}
+    device, item = str(body.get("Device", "")).strip(), str(body.get("Item", "")).strip()
+    if not device or not item:
+        return jsonify({"error": "missing device or item"}), 400
+    try:
+        position, seconds, ahead = (float(body.get(k) or 0) for k in ("Position", "Seconds", "Ahead"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad numbers"}), 400
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO stall_log (device_id, item_id, at, position, seconds, ahead, mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (device, item, time.time(), position, seconds, ahead, str(body.get("Mode", ""))[:30]),
+        )
+        conn.execute("DELETE FROM stall_log WHERE at < ?", (time.time() - 90 * 86400,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/control/stalls", methods=["GET"])
+def control_stalls():
+    """Recent playback stalls, newest first, with room and movie names."""
+    days = min(90, max(1, int(request.args.get("days", 14))))
+    with get_db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM stall_log WHERE at >= ? ORDER BY at DESC LIMIT 200", (time.time() - days * 86400,))]
+        names = {r["device_id"]: r["name"] for r in conn.execute("SELECT * FROM device_names")}
+    try:
+        details = _item_details({r["item_id"] for r in rows})
+    except Exception:
+        details = {}
+    for r in rows:
+        r["room"] = names.get(r["device_id"]) or "Unnamed device"
+        r["name"] = (details.get(r["item_id"]) or {}).get("name") or r["item_id"]
+    return jsonify({"items": rows})
 
 
 @app.route("/api/control/timeline", methods=["GET"])

@@ -69,6 +69,15 @@ final class PrefetchProxy: @unchecked Sendable {
     private var nextConnectionID = 0
     private var stopped = false
     private var failures = 0
+
+    /// When set, only this many bytes ahead of the viewer are downloaded and
+    /// kept (a rolling cushion), and what has been watched is let go of, so a
+    /// long movie doesn't end up filling the device. nil downloads the whole
+    /// file, which is what a slow connection needs.
+    private var window: Int64?
+    private var releasedUpTo: Int64 = 0
+    /// Space is handed back in steps this big (smaller only in tests).
+    static var releaseStep: Int64 = 64 << 20
     private var samples: [(time: TimeInterval, bytes: Int)] = []
 
     /// Each download request covers at most this much, so a seek can redirect
@@ -200,7 +209,10 @@ final class PrefetchProxy: @unchecked Sendable {
     }
 
     /// Opens the local server and begins downloading from `startOffset`.
-    func start(startOffset: Int64) async throws {
+    func start(startOffset: Int64, window ahead: Int64? = nil) async throws {
+        if let ahead {
+            window = ahead
+        }
         fd = open(filePath.path, O_RDWR | O_CREAT, 0o600)
         guard fd >= 0, ftruncate(fd, off_t(size)) == 0 else { throw ProxyError.unsupported }
 
@@ -327,6 +339,67 @@ final class PrefetchProxy: @unchecked Sendable {
         return failures >= 5
     }
 
+    // MARK: - Rolling cushion
+
+    /// Keeps only `ahead` bytes ahead of the viewer (and a little behind them).
+    func enableWindow(ahead: Int64) {
+        lock.lock()
+        window = ahead
+        lock.unlock()
+    }
+
+    var isWindowed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return window != nil
+    }
+
+    /// How many seconds of the movie are already downloaded ahead of `offset`,
+    /// given the movie's average rate in bytes per second.
+    func secondsAhead(of offset: Int64, bytesPerSecond: Double) -> Double {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var end = offset
+        for range in have where range.lowerBound <= end && range.upperBound > end {
+            end = range.upperBound
+        }
+        return bytesPerSecond > 0 ? Double(end - offset) / bytesPerSecond : 0
+    }
+
+    /// Hands back the disk behind the viewer. Gives the space back to the
+    /// file system (a hole is punched in the file) and forgets those bytes, so
+    /// rewinding fetches them again.
+    private func releaseBehind() {
+        guard let window, fd >= 0 else { return }
+
+        let keepBehind = max(Self.releaseStep, window / 6)
+        let target = ((playhead - keepBehind) / Self.releaseStep) * Self.releaseStep
+        guard target - releasedUpTo >= Self.releaseStep else { return }
+
+        var punch = fpunchhole_t(fp_flags: 0, reserved: 0, fp_offset: off_t(releasedUpTo), fp_length: off_t(target - releasedUpTo))
+        _ = fcntl(fd, F_PUNCHHOLE, &punch)
+        remove(releasedUpTo ..< target)
+        releasedUpTo = target
+    }
+
+    private func remove(_ gone: Range<Int64>) {
+        var result: [Range<Int64>] = []
+        for range in have {
+            if range.upperBound <= gone.lowerBound || range.lowerBound >= gone.upperBound {
+                result.append(range)
+                continue
+            }
+            if range.lowerBound < gone.lowerBound {
+                result.append(range.lowerBound ..< gone.lowerBound)
+            }
+            if range.upperBound > gone.upperBound {
+                result.append(gone.upperBound ..< range.upperBound)
+            }
+        }
+        have = result
+    }
+
     // MARK: - Download
 
     /// Tells the downloader where the viewer is so spare bandwidth goes to
@@ -334,6 +407,7 @@ final class PrefetchProxy: @unchecked Sendable {
     func setPlayhead(_ offset: Int64) {
         lock.lock()
         playhead = max(0, min(offset, size - 1))
+        releaseBehind()
         let idle = task == nil
         lock.unlock()
 
@@ -378,7 +452,7 @@ final class PrefetchProxy: @unchecked Sendable {
 
     /// The first stretch not downloaded at or after `offset`, wrapping to the
     /// start of the file. nil when everything is here.
-    private func nextGap(from offset: Int64) -> Range<Int64>? {
+    private func nextGap(from offset: Int64, wrapping: Bool = true) -> Range<Int64>? {
         func gap(startingAt begin: Int64) -> Range<Int64>? {
             var cursor = begin
             for range in have {
@@ -392,7 +466,7 @@ final class PrefetchProxy: @unchecked Sendable {
             }
             return cursor < size ? cursor ..< size : nil
         }
-        return gap(startingAt: offset) ?? gap(startingAt: 0)
+        return gap(startingAt: offset) ?? (wrapping ? gap(startingAt: 0) : nil)
     }
 
     private func pump() {
@@ -400,8 +474,22 @@ final class PrefetchProxy: @unchecked Sendable {
         defer { lock.unlock() }
 
         guard !stopped, task == nil, let session, failures < 5 else { return }
-        let target = pendingDemands().first ?? playhead
-        guard let gap = nextGap(from: target) else { return }
+        let demanded = pendingDemands().first
+        let target = demanded ?? playhead
+        guard var gap = nextGap(from: target, wrapping: window == nil) else { return }
+
+        // A rolling cushion fetches nothing beyond its window unless the
+        // player is waiting for it.
+        if let window {
+            var limit = min(size, playhead + window)
+            if let demanded {
+                // Something is waiting: fetch what it needs, but not a whole
+                // chunk's worth past the cushion.
+                limit = min(size, max(limit, demanded + (4 << 20)))
+            }
+            guard gap.lowerBound < limit else { return }
+            gap = gap.lowerBound ..< min(gap.upperBound, limit)
+        }
 
         let end = min(gap.upperBound, gap.lowerBound + chunk)
         var request = URLRequest(url: remoteURL)
@@ -613,6 +701,12 @@ final class PrefetchProxy: @unchecked Sendable {
             return true
         }
 
+        // A request this long is the player streaming; a short one is it
+        // fetching something specific (such as the index at the end of the
+        // file), which is always served at once.
+        let isLongStream = length > Self.shortRequestLimit
+        var idleSince: Date?
+
         var position = first
         while position <= last {
             if isStopped {
@@ -622,6 +716,20 @@ final class PrefetchProxy: @unchecked Sendable {
             if let data = readAvailable(at: position, upTo: min(last - position + 1, 1 << 20)) {
                 guard await send(connection, data) else { return false }
                 position += Int64(data.count)
+                idleSince = nil
+            } else if isLongStream, isBeyondWindow(position) {
+                // The player has one long request open for the whole file and
+                // has read as far as the cushion goes. Wait for the viewer to
+                // catch up instead of fetching the rest of the movie (what the
+                // cushion exists to avoid). If nothing moves for a couple of
+                // minutes, let go; the player asks again when it needs more.
+                clearDemand(id)
+                let since = idleSince ?? Date()
+                idleSince = since
+                if Date().timeIntervalSince(since) > 120 {
+                    return false
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
             } else {
                 // Not downloaded yet: make sure it's what the download is
                 // working on, and wait for it to arrive.
@@ -630,6 +738,16 @@ final class PrefetchProxy: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    static var shortRequestLimit: Int64 = 64 << 20
+
+    /// Whether `offset` is further ahead of the viewer than the cushion keeps.
+    private func isBeyondWindow(_ offset: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let window else { return false }
+        return offset >= playhead + window
     }
 
     private func readAvailable(at offset: Int64, upTo maximum: Int64) -> Data? {

@@ -21,6 +21,16 @@ enum ClearFinPrefetch {
 
     typealias Outcome = PrefetchGate.Outcome
 
+    /// Apple TVs keep a rolling ten-minute cushion; Apple's own player only
+    /// holds about 40 seconds, which a Wi-Fi dip can outlast.
+    private static var wantsCushion: Bool {
+        #if os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     /// - Parameters:
     ///   - duration: length of the file being fetched, in seconds.
     ///   - start: where playback will begin, in seconds into that file.
@@ -37,6 +47,7 @@ enum ClearFinPrefetch {
             url: url,
             duration: duration,
             start: start,
+            cushion: Self.wantsCushion,
             isCancelled: { Task.isCancelled || manager == nil || manager?.state == .stopped },
             startNowRequested: { manager?.clearFinStartNowRequested == true },
             report: { status in

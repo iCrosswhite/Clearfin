@@ -300,6 +300,15 @@
         .device-row .device-info { flex: 1; color: var(--text-secondary); }
         .device-row input { width: 170px; background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 0.82rem; font-family: inherit; }
 
+        /* ── Playback stalls ── */
+        #stall-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-top: 28px; }
+        #stall-panel h3 { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-secondary); margin-bottom: 4px; }
+        #stall-panel p { font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 10px; line-height: 1.4; }
+        .stall-row { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card); font-size: 0.82rem; }
+        .stall-row .stall-info { flex: 1; min-width: 0; }
+        .stall-row .stall-sub { color: var(--text-secondary); font-size: 0.74rem; }
+        .stall-row .stall-len { font-weight: 700; white-space: nowrap; }
+
         /* ── Disk space ── */
         #storage-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-top: 28px; }
         #storage-panel h3 { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-secondary); margin-bottom: 4px; }
@@ -680,6 +689,11 @@
         <div id="storage-bar"><div></div></div>
         <div id="storage-note">Review files are copies made for watching a movie in this web page while you check its marks. They are big (5–17 GB) and can be made again whenever you review the movie, so it's safe to delete them once you're done.</div>
         <div id="storage-list"></div>
+    </div>
+    <div id="stall-panel">
+        <h3>Playback stalls</h3>
+        <p>Each time a movie froze for more than a second or two (the spinning gear), with where it was, how long it lasted, how much was downloaded ahead at the time, and how it was playing. Last 14 days.</p>
+        <div id="stall-list"></div>
     </div>
     <div id="device-panel">
         <h3>Apple TV names</h3>
@@ -2080,6 +2094,21 @@
         });
     }
 
+    async function refreshStalls() {
+        let items = [];
+        try { items = (await (await fetch('/api/control/stalls')).json()).items || []; } catch { return; }
+        const list = document.getElementById('stall-list');
+        if (!items.length) { list.innerHTML = '<div style="color:var(--text-secondary);font-size:0.8rem">No stalls recorded.</div>'; return; }
+        const clock = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+        const modes = { cushion: 'on-device cushion', 'download-ahead': 'download-ahead', direct: 'straight from server (original)', 'direct-filtered': 'straight from server' };
+        list.innerHTML = items.map(r => `
+            <div class="stall-row">
+                <div class="stall-info"><div><b>${esc(r.name)}</b> · ${esc(r.room)}</div>
+                    <div class="stall-sub">${new Date(r.at * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })} · at ${clock(r.position)} · ${Math.round(r.ahead)} s was downloaded ahead · ${esc(modes[r.mode] || r.mode || '')}</div></div>
+                <div class="stall-len">${r.seconds.toFixed(1)} s</div>
+            </div>`).join('');
+    }
+
     async function refreshDevices() {
         let items = [];
         try { items = (await (await fetch('/api/devices')).json()).Items || []; } catch { return; }
@@ -2111,6 +2140,7 @@
         document.getElementById('tab-queue').classList.add('active');
         refreshQueue();
         refreshDevices();
+        refreshStalls();
         refreshStorage();
         clearInterval(queueTimer);
         queueTimer = setInterval(refreshQueue, 3000);

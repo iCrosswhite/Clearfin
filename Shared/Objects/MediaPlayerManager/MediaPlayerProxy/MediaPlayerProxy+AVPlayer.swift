@@ -103,6 +103,15 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     /// Non-nil while a slow connection is being played from the on-device
     /// copy (see `ClearFinPrefetch`). Removed when playback ends.
     private var prefetchProxy: PrefetchProxy?
+
+    // Stall log: when playback runs dry mid-movie, note when, where and how
+    // long, and tell the server (see `noteTimeControl`).
+    private var stallItemID: String?
+    private var stallStartedAt: Date?
+    private var stallPosition = 0.0
+    private var stallAhead = 0.0
+    private var hasPlayedYet = false
+    private var lastSeekAt = Date.distantPast
     private var timeObserver: Any!
     private var managerItemObserver: AnyCancellable?
     private var managerStateObserver: AnyCancellable?
@@ -269,6 +278,66 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
         }
     }
 
+    /// Watches for the picture freezing mid-movie (the spinner) and reports
+    /// each one, so patchy Wi-Fi can be diagnosed afterwards. The first start,
+    /// seeks and pauses are not stalls.
+    private func noteTimeControl(_ status: AVPlayer.TimeControlStatus) {
+        switch status {
+        case .playing:
+            if let started = stallStartedAt {
+                stallStartedAt = nil
+                let seconds = Date().timeIntervalSince(started)
+                if seconds >= 1.5, let itemID = stallItemID {
+                    let position = stallPosition
+                    let ahead = stallAhead
+                    let mode = stallMode
+                    Task {
+                        await ClearFinService.reportStall(
+                            itemID: itemID,
+                            position: position,
+                            seconds: seconds,
+                            ahead: ahead,
+                            mode: mode
+                        )
+                    }
+                }
+            }
+            hasPlayedYet = true
+        case .waitingToPlayAtSpecifiedRate:
+            guard hasPlayedYet, stallStartedAt == nil, Date().timeIntervalSince(lastSeekAt) > 4 else { return }
+            let now = player.currentTime().seconds
+            guard now.isFinite else { return }
+            stallStartedAt = Date()
+            stallPosition = skipMap?.toSource(now) ?? now
+            stallAhead = secondsAhead(at: now)
+        case .paused:
+            stallStartedAt = nil
+        @unknown default: ()
+        }
+    }
+
+    private func secondsAhead(at now: Double) -> Double {
+        var end = now
+        for value in player.currentItem?.loadedTimeRanges ?? [] {
+            let range = value.timeRangeValue
+            if range.start.seconds - 0.5 <= now, now <= range.end.seconds + 0.5 {
+                end = max(end, range.end.seconds)
+            }
+        }
+        if let prefetchProxy, let duration = player.currentItem?.duration.seconds, duration.isFinite, duration > 0 {
+            let offset = Int64(Double(prefetchProxy.size) * min(max(now / duration, 0), 1))
+            end = max(end, prefetchProxy.contiguousFraction(from: offset) * duration)
+        }
+        return max(0, end - now)
+    }
+
+    private var stallMode: String {
+        if let prefetchProxy {
+            return prefetchProxy.isWindowed ? "cushion" : "download-ahead"
+        }
+        return clearFinMode == .filteredNative ? "direct-filtered" : "direct"
+    }
+
     func play() {
         player.play()
     }
@@ -282,18 +351,21 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     }
 
     func jumpForward(_ seconds: Duration) {
+        lastSeekAt = Date()
         let currentTime = player.currentTime()
         let newTime = currentTime + CMTime(seconds: seconds.seconds, preferredTimescale: 1000)
         player.seek(to: newTime, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func jumpBackward(_ seconds: Duration) {
+        lastSeekAt = Date()
         let currentTime = player.currentTime()
         let newTime = max(.zero, currentTime - CMTime(seconds: seconds.seconds, preferredTimescale: 1000))
         player.seek(to: newTime, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func setSeconds(_ seconds: Duration) {
+        lastSeekAt = Date()
         // Incoming positions are in source-file time; convert to composition time.
         let target = skipMap?.toComposition(seconds.seconds) ?? seconds.seconds
         let time = CMTime(seconds: target, preferredTimescale: 1000)
@@ -301,6 +373,7 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     }
 
     func fastSeek(_ seconds: Duration) {
+        lastSeekAt = Date()
         let target = skipMap?.toComposition(seconds.seconds) ?? seconds.seconds
         let time = CMTime(seconds: target, preferredTimescale: 1000)
         player.seek(to: time, toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity) { [weak self] finished in
@@ -551,6 +624,9 @@ extension AVMediaPlayerProxy {
             let reportedItemID = baseItem.id
             Task { await ClearFinService.reportPlayMode(itemID: reportedItemID, filtered: filtered) }
         }
+        stallItemID = baseItem.id
+        hasPlayedYet = false
+        stallStartedAt = nil
 
         // Chapters for the native player. `makePlayerItem` has just decided
         // whether this is the original file or a ClearFin-cut copy and set
@@ -627,6 +703,7 @@ extension AVMediaPlayerProxy {
             let timeControlStatus = player.timeControlStatus
 
             DispatchQueue.main.async {
+                self.noteTimeControl(timeControlStatus)
                 switch timeControlStatus {
                 case .paused:
                     self.manager?.setPlaybackRequestStatus(status: .paused)
