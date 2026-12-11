@@ -112,6 +112,13 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     private var stallAhead = 0.0
     private var hasPlayedYet = false
     private var lastSeekAt = Date.distantPast
+
+    // Sound check: a record of anything that touched the audio, sent to the
+    // server when the viewer skips back (what they do when the sound drops).
+    private var audioEvents: [String] = []
+    private var audioObservers: [NSKeyValueObservation] = []
+    private var audioNotifications: Set<AnyCancellable> = []
+    private var lastReportedPosition: Double?
     private var timeObserver: Any!
     private var managerItemObserver: AnyCancellable?
     private var managerStateObserver: AnyCancellable?
@@ -197,6 +204,8 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
             // and resume all stay consistent with the original file.
             let sourceSeconds = self.skipMap?.toSource(newTime.seconds) ?? newTime.seconds
             let newSeconds = Duration.seconds(sourceSeconds)
+
+            self.checkForSkipBack(to: sourceSeconds)
 
             if !self.isScrubbing.wrappedValue {
                 self.scrubbedSeconds.wrappedValue = newSeconds
@@ -340,6 +349,90 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
 
     func play() {
         player.play()
+    }
+
+    // MARK: - Sound check
+
+    private func noteAudioEvent(_ text: String) {
+        let time = Date().formatted(date: .omitted, time: .standard)
+        audioEvents = Array((audioEvents + ["\(time) \(text)"]).suffix(8))
+        manager?.logger.info("ClearFin sound: \(text)")
+    }
+
+    private func startSoundCheck(for item: AVPlayerItem) {
+        audioEvents = []
+        audioNotifications = []
+        audioObservers = [
+            player.observe(\.isMuted, options: [.new]) { [weak self] player, _ in
+                let muted = player.isMuted
+                DispatchQueue.main.async { self?.noteAudioEvent("player muted=\(muted)") }
+            },
+            player.observe(\.volume, options: [.new]) { [weak self] player, _ in
+                let volume = player.volume
+                DispatchQueue.main.async { self?.noteAudioEvent("player volume=\(volume)") }
+            },
+        ]
+
+        let names: [(Notification.Name, String)] = [
+            (AVAudioSession.routeChangeNotification, "audio route changed"),
+            (AVAudioSession.interruptionNotification, "audio interrupted"),
+            (AVAudioSession.mediaServicesWereResetNotification, "media services reset"),
+            (AVAudioSession.silenceSecondaryAudioHintNotification, "other audio started or stopped"),
+            (AVPlayerItem.newErrorLogEntryNotification, "player error logged"),
+            (AVPlayerItem.playbackStalledNotification, "playback stalled"),
+        ]
+        for (name, text) in names {
+            NotificationCenter.default.publisher(for: name)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.noteAudioEvent(text) }
+                .store(in: &audioNotifications)
+        }
+
+        // Skips made with Apple's own controls don't pass through `setSeconds`;
+        // without this the buffering after one would be logged as a stall.
+        NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification, object: item)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.lastSeekAt = Date()
+                self?.stallStartedAt = nil
+            }
+            .store(in: &audioNotifications)
+    }
+
+    /// A short jump backwards is what a viewer does when the sound has gone, so
+    /// send the player's audio state as it was found at that moment.
+    private func checkForSkipBack(to position: Double) {
+        defer { lastReportedPosition = position }
+        guard let previous = lastReportedPosition, let itemID = stallItemID,
+              previous - position > 3, previous - position < 90 else { return }
+
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs
+            .map { "\($0.portType.rawValue) \($0.portName) \($0.channels?.count ?? 0)ch" }
+            .joined(separator: ", ")
+        let error = player.currentItem?.errorLog()?.events.last
+        let detail = [
+            "muted=\(player.isMuted)",
+            "volume=\(player.volume)",
+            "output=\(outputs.isEmpty ? "none" : outputs)",
+            "channels=\(session.outputNumberOfChannels)",
+            error.map { "error=\($0.errorStatusCode) \($0.errorComment ?? "")" },
+        ]
+            .compactMap(\.self)
+            .joined(separator: " · ")
+        let text = ([detail] + audioEvents).joined(separator: " | ")
+        let mode = stallMode
+        let ahead = secondsAhead(at: player.currentTime().seconds)
+        Task {
+            await ClearFinService.reportStall(
+                itemID: itemID,
+                position: previous,
+                seconds: 0,
+                ahead: ahead,
+                mode: mode,
+                detail: text
+            )
+        }
     }
 
     func pause() {
@@ -627,6 +720,8 @@ extension AVMediaPlayerProxy {
         stallItemID = baseItem.id
         hasPlayedYet = false
         stallStartedAt = nil
+        lastReportedPosition = nil
+        startSoundCheck(for: newAVPlayerItem)
 
         // Chapters for the native player. `makePlayerItem` has just decided
         // whether this is the original file or a ClearFin-cut copy and set

@@ -102,6 +102,13 @@ class MediaSegmentObserver: ViewModel, MediaPlayerObserver {
         if let avProxy = manager.proxy as? AVMediaPlayerProxy {
             switch avProxy.clearFinMode {
             case .filteredNative, .originalByChoice, .offline:
+                // A mute may have been applied while the player was still
+                // deciding which file to play; standing down must not leave
+                // the sound off.
+                if isMuted {
+                    isMuted = false
+                    avProxy.setMuted(false)
+                }
                 return
             case .none, .liveEnforcement:
                 break

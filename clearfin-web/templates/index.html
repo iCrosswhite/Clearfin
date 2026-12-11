@@ -691,8 +691,8 @@
         <div id="storage-list"></div>
     </div>
     <div id="stall-panel">
-        <h3>Playback stalls</h3>
-        <p>Each time a movie froze for more than a second or two (the spinning gear), with where it was, how long it lasted, how much was downloaded ahead at the time, and how it was playing. Last 14 days.</p>
+        <h3>Playback stalls and sound checks</h3>
+        <p>Each time a movie froze for more than a second or two (the spinning gear), with where it was, how long it lasted, how much was downloaded ahead at the time, and how it was playing. A “skipped back” entry records the sound settings at the moment someone jumped back, to help trace sound dropping out. Last 14 days.</p>
         <div id="stall-list"></div>
     </div>
     <div id="device-panel">
@@ -2083,9 +2083,18 @@
             <div class="storage-row">
                 <div class="storage-info"><div class="storage-name">${esc(c.name)}</div>
                     <div class="storage-sub">Filtered copy${c.current ? '' : ' (out of date)'} · ${gb(c.size)} · cleared ${new Date(c.clears_at * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} unless played</div></div>
+                <button data-del-copy="${c.item_id}">Delete</button>
             </div>`));
         const list = document.getElementById('storage-list');
         list.innerHTML = rows.length ? rows.join('') : '<div style="padding-top:6px;color:var(--text-secondary);font-size:0.8rem">No review files or copies are using space right now.</div>';
+        list.querySelectorAll('[data-del-copy]').forEach(btn => btn.onclick = async () => {
+            if (!confirm('Delete this filtered copy? Your marks are kept. It is built again the next time the movie is played, which takes several minutes.')) return;
+            btn.disabled = true;
+            const res = await fetch(`/api/filtered-copy/${btn.dataset.delCopy}`, { method: 'DELETE' });
+            const body = await res.json().catch(() => ({}));
+            toast(res.ok ? `Filtered copy deleted — ${gb(body.freed)} freed` : (body.error || 'Could not delete the copy'));
+            refreshStorage();
+        });
         list.querySelectorAll('[data-del-review]').forEach(btn => btn.onclick = async () => {
             btn.disabled = true;
             await fetch(`/api/preview/${btn.dataset.delReview}`, { method: 'DELETE' });
@@ -2104,8 +2113,8 @@
         list.innerHTML = items.map(r => `
             <div class="stall-row">
                 <div class="stall-info"><div><b>${esc(r.name)}</b> · ${esc(r.room)}</div>
-                    <div class="stall-sub">${new Date(r.at * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })} · at ${clock(r.position)} · ${Math.round(r.ahead)} s was downloaded ahead · ${esc(modes[r.mode] || r.mode || '')}</div></div>
-                <div class="stall-len">${r.seconds.toFixed(1)} s</div>
+                    <div class="stall-sub">${new Date(r.at * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })} · at ${clock(r.position)} · ${Math.round(r.ahead)} s was downloaded ahead · ${esc(modes[r.mode] || r.mode || '')}</div>${r.detail ? `<div class="stall-sub">${esc(r.detail)}</div>` : ''}</div>
+                <div class="stall-len">${r.seconds ? r.seconds.toFixed(1) + ' s' : 'skipped back'}</div>
             </div>`).join('');
     }
 

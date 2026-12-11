@@ -185,6 +185,9 @@ def init_db():
                 mode      TEXT
             )
         """)
+        # Added later: the player's audio state, for skip-backs (sound checks).
+        if "detail" not in {r[1] for r in conn.execute("PRAGMA table_info(stall_log)")}:
+            conn.execute("ALTER TABLE stall_log ADD COLUMN detail TEXT")
         # "Skip intro" / "Skip credits" buttons offered during playback. Kept apart
         # from `segments` on purpose: those are cut or muted automatically by
         # the filtered copy and by every app, while these are only offered.
@@ -2451,8 +2454,9 @@ def control_stall_report():
         return jsonify({"error": "bad numbers"}), 400
     with get_db() as conn:
         conn.execute(
-            "INSERT INTO stall_log (device_id, item_id, at, position, seconds, ahead, mode) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (device, item, time.time(), position, seconds, ahead, str(body.get("Mode", ""))[:30]),
+            "INSERT INTO stall_log (device_id, item_id, at, position, seconds, ahead, mode, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (device, item, time.time(), position, seconds, ahead, str(body.get("Mode", ""))[:30],
+             str(body.get("Detail", ""))[:1500]),
         )
         conn.execute("DELETE FROM stall_log WHERE at < ?", (time.time() - 90 * 86400,))
         conn.commit()
@@ -2556,6 +2560,39 @@ def storage_overview():
     for e in reviews + copies:
         e["name"] = (details.get(e["item_id"]) or {}).get("name") or e["item_id"]
     return jsonify({"free": usage.free, "total": usage.total, "reviews": reviews, "copies": copies})
+
+
+def _now_playing_ids():
+    """Item IDs being played right now, according to Jellyfin."""
+    r = requests.get(f"{JELLYFIN_URL}/Sessions", headers=jf_headers(), timeout=10)
+    r.raise_for_status()
+    return {s["NowPlayingItem"]["Id"] for s in r.json() if s.get("NowPlayingItem")}
+
+
+@app.route("/api/filtered-copy/<item_id>", methods=["DELETE"])
+def delete_filtered_copy(item_id):
+    """
+    Removes a movie's built filtered copy to free the space. Marks are kept; the
+    copy is built again the next time the movie is played with filtering.
+    """
+    paths = [p for p in FILTERED_DIR.glob("*.mp4")
+             if (m := FILTERED_NAME_RE.match(p.name)) and m.group(1) == item_id]
+    if not paths:
+        return jsonify({"error": "There is no filtered copy of this movie."}), 404
+    try:
+        playing = item_id in _now_playing_ids()
+    except Exception:
+        return jsonify({"error": "Couldn't check whether it's being watched, so nothing was deleted."}), 502
+    if playing:
+        return jsonify({"error": "Someone is watching this movie. Try again when it's over."}), 409
+    freed = 0
+    with get_db() as conn:
+        for p in paths:
+            freed += p.stat().st_size
+            p.unlink(missing_ok=True)
+            conn.execute("DELETE FROM filtered_use WHERE filename = ?", (p.name,))
+        conn.commit()
+    return jsonify({"freed": freed})
 
 
 @app.route("/api/devices", methods=["GET"])

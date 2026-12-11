@@ -262,7 +262,7 @@ enum ClearFinService {
     }
 
     /// One freeze of the picture mid-movie, for the server's stall log.
-    static func reportStall(itemID: String, position: Double, seconds: Double, ahead: Double, mode: String) async {
+    static func reportStall(itemID: String, position: Double, seconds: Double, ahead: Double, mode: String, detail: String = "") async {
         guard let url = URL(string: "\(baseURLString)/api/control/stall") else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -270,7 +270,7 @@ enum ClearFinService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
             "Device": deviceID, "Item": itemID, "Position": position,
-            "Seconds": seconds, "Ahead": ahead, "Mode": mode,
+            "Seconds": seconds, "Ahead": ahead, "Mode": mode, "Detail": detail,
         ])
         _ = try? await URLSession.shared.data(for: request)
     }
