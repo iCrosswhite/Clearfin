@@ -1,0 +1,17 @@
+# Jellyfin on the UGREEN NAS. Same version as the Pi (10.11.11): never use "latest",
+# a newer version migrates the database in a way that cannot be undone.
+# Container paths match the Pi exactly (/data/Movies ...), which keeps every item ID the same.
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:10.11.11
+    container_name: jellyfin
+    network_mode: host
+    restart: unless-stopped
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - /volume1/docker/jellyfin/config:/config
+      - /volume1/docker/jellyfin/cache:/cache
+      - /volume1/media/Movies:/data/Movies
+      - /volume1/media/TVShows:/data/TVShows
+      - /volume1/media/HomeMovies:/data/HomeMovies

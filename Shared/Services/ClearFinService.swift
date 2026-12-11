@@ -80,7 +80,7 @@ enum ClearFinService {
     /// fallback if the saved list is somehow empty and can't be seeded.
     private static let legacyDefaultAddress = ClearFinServerAddress(
         name: "Home",
-        urlString: "http://10.0.4.44:8099"
+        urlString: "http://10.0.4.71:8099"
     )
 
     /// Populates the saved address list with `legacyDefaultAddress` the

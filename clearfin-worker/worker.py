@@ -29,8 +29,10 @@ import subtitles
 # The server's home-network address first, then its Tailscale address, so the
 # worker keeps working when this Mac is away from home (see pick_server).
 SERVER_CANDIDATES = [
-    os.environ.get("CLEARFIN_SERVER", "http://10.0.4.44:8099").rstrip("/"),
-    "http://100.119.198.91:8099",
+    os.environ.get("CLEARFIN_SERVER", "http://10.0.4.71:8099").rstrip("/"),   # the NAS
+    "http://100.66.46.75:8099",                                              # the NAS over Tailscale
+    "http://10.0.4.44:8099",                                                 # the Pi (backup)
+    "http://100.119.198.91:8099",                                            # the Pi over Tailscale (backup)
 ]
 SERVER = SERVER_CANDIDATES[0]
 HERE = Path(__file__).resolve().parent

@@ -94,7 +94,7 @@ extension ServerState {
     /// automatic switching turned on — at home the home address answers
     /// first; anywhere else it falls through to Tailscale. Done once per
     /// server (remembered), so removing it later in Settings sticks.
-    static let tailscaleHost = "100.119.198.91"
+    static let tailscaleHost = "100.66.46.75" // the NAS (was the Pi, 100.119.198.91)
 
     func ensureTailscaleConnection() {
         let flag = "didSeedTailscaleConnection-\(id)"

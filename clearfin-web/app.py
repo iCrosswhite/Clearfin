@@ -19,7 +19,7 @@ from flask import Flask, Response, jsonify, render_template, request, send_file
 
 app = Flask(__name__)
 
-JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://10.0.4.44:8096").rstrip("/")
+JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://10.0.4.71:8096").rstrip("/")
 JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "")
 
 DB_PATH = Path("/data/segments.db")

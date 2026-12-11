@@ -51,5 +51,8 @@ extension SwiftfinApp {
 
         // A parent's lock on this device (see DeviceLock).
         Task { @MainActor in DeviceLock.shared.start() }
+
+        // The servers moved from the Pi to the NAS: update the saved addresses once.
+        NASMigration.runIfNeeded()
     }
 }

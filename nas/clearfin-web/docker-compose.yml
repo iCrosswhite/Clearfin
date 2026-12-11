@@ -1,0 +1,17 @@
+# Clearfin server on the UGREEN NAS. Data (segments.db, push key, backups) is a plain
+# folder here (./data) instead of a Docker volume, so it is easy to back up and copy.
+services:
+  clearfin-web:
+    build: .
+    container_name: clearfin-web
+    ports:
+      - "8099:8099"
+    environment:
+      - JELLYFIN_URL=${JELLYFIN_URL:-http://10.0.4.71:8096}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY}
+    volumes:
+      - ./templates:/app/templates
+      - ./data:/data
+      - /volume1/media:/media:ro
+      - /volume1/media/ClearFinFiltered:/filtered
+    restart: unless-stopped
