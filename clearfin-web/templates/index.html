@@ -300,6 +300,16 @@
         .device-row .device-info { flex: 1; color: var(--text-secondary); }
         .device-row input { width: 170px; background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 0.82rem; font-family: inherit; }
 
+        /* ── Flagged spots ── */
+        #flag-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-bottom: 22px; border-left: 4px solid var(--mute); }
+        #flag-panel h3 { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-secondary); margin-bottom: 6px; }
+        .flag-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--card); font-size: 0.85rem; }
+        .flag-row:first-of-type { border-top: none; }
+        .flag-row .flag-info { flex: 1; min-width: 0; }
+        .flag-row .flag-sub { color: var(--text-secondary); font-size: 0.74rem; }
+        .flag-row button { background: var(--card); color: var(--text); border: none; border-radius: 6px; padding: 7px 14px; font-size: 0.8rem; font-weight: 600; font-family: inherit; cursor: pointer; }
+        .flag-row button.go { background: var(--accent); color: #fff; }
+
         /* ── Playback stalls ── */
         #stall-panel { background: var(--surface); border-radius: 12px; padding: 16px 18px; margin-top: 28px; }
         #stall-panel h3 { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--text-secondary); margin-bottom: 4px; }
@@ -672,6 +682,10 @@
 </header>
 
 <div id="library-view">
+    <div id="flag-panel" style="display:none">
+        <h3>Needs your attention</h3>
+        <div id="flag-list"></div>
+    </div>
     <div id="loading"><div class="spin"></div>Loading library…</div>
     <div id="movie-grid"></div>
 </div>
@@ -2103,6 +2117,45 @@
         });
     }
 
+    /* ── Flagged spots (from the phone) ── */
+    let flags = [];
+
+    async function refreshFlags() {
+        try { flags = (await (await fetch('/api/flags')).json()).items || []; } catch { return; }
+        const panel = document.getElementById('flag-panel');
+        panel.style.display = flags.length ? 'block' : 'none';
+        const clock = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+        document.getElementById('flag-list').innerHTML = flags.map(f => `
+            <div class="flag-row">
+                <div class="flag-info"><div><b>${esc(f.name)}</b>${f.year ? ` (${f.year})` : ''} · at ${clock(f.position)}</div>
+                    <div class="flag-sub">flagged ${new Date(f.created_at * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}${f.room ? ' on ' + esc(f.room) : ''}</div></div>
+                <button class="go" data-flag-open="${f.id}">Open</button>
+                <button data-flag-done="${f.id}">Done</button>
+            </div>`).join('');
+        document.querySelectorAll('[data-flag-open]').forEach(b => b.onclick = () => openFlag(Number(b.dataset.flagOpen)));
+        document.querySelectorAll('[data-flag-done]').forEach(b => b.onclick = async () => {
+            await fetch(`/api/flags/${b.dataset.flagDone}`, { method: 'DELETE' });
+            refreshFlags();
+        });
+    }
+
+    /* Opens the movie and lines the player up a few seconds before the flagged spot. */
+    async function openFlag(flagId) {
+        const f = flags.find(x => x.id === flagId);
+        if (!f) return;
+        if (queueOpen) leaveQueue();
+        const known = movies.find(m => m.Id === f.item_id);
+        const ticks = known ? (known.RunTimeTicks || 0) : (f.runtime_ticks || 0);
+        await openMovie(f.item_id, known ? known.Name : f.name, known ? known.ProductionYear : f.year, ticks);
+        const target = Math.max(0, f.position - 5);
+        const player = document.getElementById('player');
+        for (let i = 0; i < 240; i++) {   // the player can take a while to be ready
+            if (!currentItem || currentItem.id !== f.item_id) return;
+            if (player.readyState >= 1) { player.currentTime = target; toast('At the flagged spot — marks are below'); return; }
+            await new Promise(r => setTimeout(r, 500));
+        }
+    }
+
     async function refreshStalls() {
         let items = [];
         try { items = (await (await fetch('/api/control/stalls')).json()).items || []; } catch { return; }
@@ -2376,6 +2429,8 @@
     }
 
     loadMovies();
+    refreshFlags();
+    setInterval(refreshFlags, 15000);
     refreshQueue();
     queueTimer = setInterval(refreshQueue, 15000);
 </script>

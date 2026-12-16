@@ -103,6 +103,15 @@ struct ControlsView: View {
                 .buttonStyle(.bordered)
 
                 Spacer()
+
+                Button {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    Task { await viewModel.flagSpot(item) }
+                } label: {
+                    Label("Flag spot", systemImage: "flag.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
             }
         }
         .padding(.vertical, 6)
@@ -144,6 +153,13 @@ struct ControlsView: View {
             if let status = viewModel.statusText {
                 Section {
                     Label(status, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            if let notice = viewModel.flagNotice {
+                Section {
+                    Label(notice, systemImage: "flag.fill")
                         .foregroundStyle(.orange)
                 }
             }

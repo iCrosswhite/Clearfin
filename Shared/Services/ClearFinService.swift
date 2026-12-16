@@ -275,6 +275,48 @@ enum ClearFinService {
         _ = try? await URLSession.shared.data(for: request)
     }
 
+    /// Flags a spot in a movie to come back to on the web page. Administrator only.
+    static func flagSpot(itemID: String, position: Double, deviceID: String, accessToken: String) async -> Bool {
+        guard let url = URL(string: "\(baseURLString)/api/flags") else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(accessToken, forHTTPHeaderField: "X-Emby-Token")
+        request.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["Item": itemID, "Position": position, "Device": deviceID]
+        )
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// Flags whatever is playing right now (the server works out which movie
+    /// and how far in). Returns a sentence to show the person.
+    static func flagNow() async -> String {
+        guard let url = URL(string: "\(baseURLString)/api/flags/now") else { return "Clearfin isn't set up yet." }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let flagged = object["flagged"] as? [[String: Any]]
+        else { return "The flag didn't go through. Is the server reachable?" }
+
+        guard flagged.isNotEmpty else { return "Nothing is playing right now." }
+
+        return flagged.compactMap { entry -> String? in
+            guard let name = entry["name"] as? String, let position = entry["position"] as? Double else { return nil }
+            let total = Int(position)
+            let clock = total >= 3600
+                ? String(format: "%d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+                : String(format: "%d:%02d", total / 60, total % 60)
+            return "Flagged \(name) at \(clock)"
+        }
+        .joined(separator: ". ")
+    }
+
     struct PlayTimeline: Decodable, Sendable {
 
         let mode: String

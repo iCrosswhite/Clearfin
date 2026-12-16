@@ -104,6 +104,10 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
     /// copy (see `ClearFinPrefetch`). Removed when playback ends.
     private var prefetchProxy: PrefetchProxy?
 
+    /// The same cushion for an unfiltered movie that the server streams in
+    /// pieces (Apple TV only). Removed when playback ends.
+    private var hlsProxy: HLSPrefetchProxy?
+
     // Stall log: when playback runs dry mid-movie, note when, where and how
     // long, and tell the server (see `noteTimeControl`).
     private var stallItemID: String?
@@ -280,6 +284,14 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
             prefetchProxy.setPlayhead(offset)
             end = max(end, prefetchProxy.contiguousFraction(from: offset) * duration)
         }
+        if let hlsProxy {
+            // Only while playing: before a resume has landed the player still
+            // reads zero, which would send the download back to the start.
+            if player.timeControlStatus == .playing {
+                hlsProxy.setPlayhead(now)
+            }
+            end = max(end, now + hlsProxy.secondsAhead(of: now))
+        }
 
         let source = skipMap?.toSource(end) ?? end
         if abs(source - bufferedSeconds.value.seconds) > 0.5 {
@@ -337,12 +349,18 @@ class AVMediaPlayerProxy: VideoMediaPlayerProxy {
             let offset = Int64(Double(prefetchProxy.size) * min(max(now / duration, 0), 1))
             end = max(end, prefetchProxy.contiguousFraction(from: offset) * duration)
         }
+        if let hlsProxy {
+            end = max(end, now + hlsProxy.secondsAhead(of: now))
+        }
         return max(0, end - now)
     }
 
     private var stallMode: String {
         if let prefetchProxy {
             return prefetchProxy.isWindowed ? "cushion" : "download-ahead"
+        }
+        if hlsProxy != nil {
+            return "cushion"
         }
         return clearFinMode == .filteredNative ? "direct-filtered" : "direct"
     }
@@ -572,6 +590,7 @@ extension AVMediaPlayerProxy {
     private func makePlayerItem(for item: MediaPlayerItem) async -> AVPlayerItem {
         skipMap = nil
         clearFinMode = .none
+        stopPrefetch()
 
         // Offline playback: the filter decision was made and applied at
         // download time, so the file on disk is already what the user
@@ -584,12 +603,12 @@ extension AVMediaPlayerProxy {
         }
 
         guard let itemID = item.baseItem.id else {
-            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+            return await unfilteredItem(for: item)
         }
 
         let segments = await ClearFinService.segments(itemID: itemID)
         guard !segments.isEmpty else {
-            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+            return await unfilteredItem(for: item)
         }
 
         let username = manager?.userSession?.user.username
@@ -603,14 +622,14 @@ extension AVMediaPlayerProxy {
             guard wantsFiltered else {
                 clearFinMode = .originalByChoice
                 manager?.logger.debug("ClearFin: profile '\(username ?? "unknown")' chose original, unfiltered")
-                return AVPlayerItem(asset: AVURLAsset(url: item.url))
+                return await unfilteredItem(for: item)
             }
         }
 
         guard let filteredURL = await prepareFilteredURL(itemID: itemID) else {
             manager?.logger.debug("ClearFin: server-side filtering unavailable, falling back to live enforcement")
             clearFinMode = .liveEnforcement
-            return AVPlayerItem(asset: AVURLAsset(url: item.url))
+            return await unfilteredItem(for: item)
         }
 
         // Build the skip map (for time reporting only) from the skip-type
@@ -630,9 +649,6 @@ extension AVMediaPlayerProxy {
 
         // On a connection too slow for the movie, download ahead first and
         // play from the on-device copy; otherwise play straight from the server.
-        prefetchProxy?.stop()
-        prefetchProxy = nil
-
         let sourceRuntime = item.baseItem.runtime?.seconds ?? 0
         let removed = skips.reduce(0.0) { $0 + ($1.end - $1.start) }
         let fileDuration = sourceRuntime - removed
@@ -649,6 +665,52 @@ extension AVMediaPlayerProxy {
             break
         }
         return AVPlayerItem(asset: AVURLAsset(url: filteredURL))
+    }
+
+    /// The original movie, with the same ten-minute cushion a filtered copy
+    /// gets on the Apple TVs. Anything that goes wrong setting it up leaves the
+    /// player talking to the server directly, as before.
+    private func unfilteredItem(for item: MediaPlayerItem) async -> AVPlayerItem {
+        let direct = { AVPlayerItem(asset: AVURLAsset(url: item.url)) }
+
+        #if os(tvOS)
+        let duration = item.baseItem.runtime?.seconds ?? 0
+        let resume = max(0, (item.baseItem.startSeconds?.seconds ?? 0) - Double(Defaults[.VideoPlayer.resumeOffset]))
+
+        // A file the player can read as it is.
+        guard item.url.pathExtension.lowercased() == "m3u8" else {
+            guard case let .prefetch(proxy) = await ClearFinPrefetch.prepare(
+                url: item.url,
+                duration: duration,
+                start: resume,
+                manager: manager
+            ) else { return direct() }
+            prefetchProxy = proxy
+            return AVPlayerItem(asset: AVURLAsset(url: proxy.localURL))
+        }
+
+        // One the server repackages into pieces as it goes (most MKVs).
+        PrefetchProxy.clearStaleFiles()
+        let proxy = HLSPrefetchProxy(remoteURL: item.url, startAt: resume, ahead: PrefetchGate.cushionSeconds)
+        do {
+            try await proxy.start()
+        } catch {
+            proxy.stop()
+            manager?.logger.debug("ClearFin prefetch: no cushion for this stream (\(error))")
+            return direct()
+        }
+        hlsProxy = proxy
+        return AVPlayerItem(asset: AVURLAsset(url: proxy.localURL))
+        #else
+        return direct()
+        #endif
+    }
+
+    private func stopPrefetch() {
+        prefetchProxy?.stop()
+        prefetchProxy = nil
+        hlsProxy?.stop()
+        hlsProxy = nil
     }
 }
 
@@ -683,8 +745,7 @@ extension AVMediaPlayerProxy {
         loadedTimeRangesObserver?.invalidate()
         loadedTimeRangesObserver = nil
         bufferedSeconds.value = .zero
-        prefetchProxy?.stop()
-        prefetchProxy = nil
+        stopPrefetch()
     }
 
     private func playNew(item: MediaPlayerItem) {
@@ -705,8 +766,7 @@ extension AVMediaPlayerProxy {
         // (A manager that is gone altogether counts as abandoned; checking only
         // for "stopped" let exactly that case through.)
         guard isCurrentPlayback else {
-            prefetchProxy?.stop()
-            prefetchProxy = nil
+            stopPrefetch()
             return
         }
         newAVPlayerItem.externalMetadata = baseItem.avMetadata

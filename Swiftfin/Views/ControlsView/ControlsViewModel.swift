@@ -25,6 +25,7 @@ final class ControlsViewModel: ObservableObject {
     struct Watching: Identifiable {
 
         let id: String // Jellyfin session id
+        let itemID: String
         let deviceID: String
         let room: String
         let profile: String
@@ -40,7 +41,7 @@ final class ControlsViewModel: ObservableObject {
         let removed: [[Double]]
 
         /// Where the playhead is in the *original* at `date`, between reports.
-        private func originalPosition(at date: Date) -> Double {
+        func originalPosition(at date: Date) -> Double {
             guard !isPaused else { return reportedPosition }
             let elapsed = min(max(date.timeIntervalSince(reportedAt), 0), 30)
             return min(reportedPosition + elapsed, runtime > 0 ? runtime : .infinity)
@@ -103,6 +104,9 @@ final class ControlsViewModel: ObservableObject {
     private(set) var everyoneLockMessage: String?
     @Published
     private(set) var statusText: String?
+    /// A short confirmation after flagging a spot ("Flagged at 1:12:24").
+    @Published
+    private(set) var flagNotice: String?
 
     private var loop: Task<Void, Never>?
 
@@ -177,6 +181,7 @@ final class ControlsViewModel: ObservableObject {
 
                 return Watching(
                     id: id,
+                    itemID: item.id ?? "",
                     deviceID: deviceID,
                     room: names[deviceID] ?? session.deviceName ?? "A device",
                     profile: session.userName ?? "?",
@@ -228,6 +233,28 @@ final class ControlsViewModel: ObservableObject {
             await sendMessage(to: target.id, header: "Your video was stopped", text: text)
         }
         await refresh()
+    }
+
+    /// Flags the spot the TV is at right now, so it can be found and edited
+    /// later from the web page. Positions are in the original movie's time.
+    func flagSpot(_ target: Watching) async {
+        guard let userSession, target.itemID.isNotEmpty else { return }
+        let position = target.originalPosition(at: .now)
+        let clock = { () -> String in
+            let total = Int(position)
+            let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+            return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+        }()
+
+        let ok = await ClearFinService.flagSpot(
+            itemID: target.itemID,
+            position: position,
+            deviceID: target.deviceID,
+            accessToken: userSession.user.accessToken
+        )
+        flagNotice = ok ? "Flagged \(target.title) at \(clock)" : "The flag didn't go through. Is the server reachable?"
+        try? await Task.sleep(for: .seconds(4))
+        flagNotice = nil
     }
 
     func sendMessage(to sessionID: String, header: String, text: String) async {

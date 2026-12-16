@@ -185,6 +185,18 @@ def init_db():
                 mode      TEXT
             )
         """)
+        # Spots flagged from the phone while watching, to come back to and edit.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS flags (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id     TEXT NOT NULL,
+                position    REAL NOT NULL,
+                device_id   TEXT,
+                created_at  REAL NOT NULL,
+                note        TEXT,
+                resolved_at REAL
+            )
+        """)
         # Added later: the player's audio state, for skip-backs (sound checks).
         if "detail" not in {r[1] for r in conn.execute("PRAGMA table_info(stall_log)")}:
             conn.execute("ALTER TABLE stall_log ADD COLUMN detail TEXT")
@@ -2459,6 +2471,116 @@ def control_stall_report():
              str(body.get("Detail", ""))[:1500]),
         )
         conn.execute("DELETE FROM stall_log WHERE at < ?", (time.time() - 90 * 86400,))
+        conn.commit()
+    return "", 204
+
+
+@app.route("/api/flags", methods=["POST"])
+def flag_create():
+    """The parent's phone flags the spot a TV is at, to come back to later."""
+    if not require_admin():
+        return jsonify({"error": "administrator only"}), 403
+    body = request.json or {}
+    item = str(body.get("Item", "")).strip()
+    try:
+        position = float(body.get("Position"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad position"}), 400
+    if not item or position < 0:
+        return jsonify({"error": "missing item"}), 400
+    flag_id, duplicate = _insert_flag(item, position, str(body.get("Device", ""))[:80], str(body.get("Note", ""))[:300])
+    return jsonify({"id": flag_id, "duplicate": duplicate})
+
+
+def _insert_flag(item, position, device, note=""):
+    """Adds a flag unless the same moment is already flagged. Returns (id, duplicate)."""
+    with get_db() as conn:
+        # Tapping twice for the same moment is one flag, not two.
+        same = conn.execute(
+            "SELECT id FROM flags WHERE item_id = ? AND resolved_at IS NULL AND ABS(position - ?) < 8",
+            (item, position),
+        ).fetchone()
+        if same:
+            return same["id"], True
+        cur = conn.execute(
+            "INSERT INTO flags (item_id, position, device_id, created_at, note) VALUES (?, ?, ?, ?, ?)",
+            (item, position, device, time.time(), note),
+        )
+        conn.commit()
+        return cur.lastrowid, False
+
+
+def _parse_jellyfin_time(text):
+    """Jellyfin's timestamps carry 7 fractional digits, which Python won't read."""
+    try:
+        text = re.sub(r"(\.\d{6})\d+", r"\1", text or "")
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+@app.route("/api/flags/now", methods=["POST"])
+def flag_now():
+    """
+    Flags whatever is playing right now, wherever it is. For the phone's Lock
+    Screen / Action button: the phone needn't know what is playing or how far
+    in, it just says "now". The worst anyone else on the network can do with
+    this is add an entry to the parent's list.
+    """
+    try:
+        r = requests.get(f"{JELLYFIN_URL}/Sessions", headers=jf_headers(), params={"activeWithinSeconds": 120}, timeout=8)
+        r.raise_for_status()
+        sessions = r.json()
+    except Exception:
+        return jsonify({"error": "can't reach Jellyfin"}), 502
+
+    flagged = []
+    for session in sessions:
+        item = session.get("NowPlayingItem")
+        if not item or not item.get("Id"):
+            continue
+        state = session.get("PlayState") or {}
+        position = (state.get("PositionTicks") or 0) / 1e7
+        if not state.get("IsPaused"):
+            # The TV reports every few seconds; carry the position forward from the last report.
+            checked = _parse_jellyfin_time(session.get("LastPlaybackCheckIn")) or _parse_jellyfin_time(session.get("LastActivityDate"))
+            if checked:
+                position += min(max(time.time() - checked, 0), 30)
+        _id, duplicate = _insert_flag(item["Id"], position, str(session.get("DeviceId", ""))[:80])
+        name = item.get("Name") or "Unknown"
+        if item.get("SeriesName"):
+            name = f'{item["SeriesName"]}: {name}'
+        flagged.append({"id": _id, "name": name, "position": position, "duplicate": duplicate})
+    return jsonify({"flagged": flagged})
+
+
+@app.route("/api/flags", methods=["GET"])
+def flag_list():
+    """Flags still waiting for attention, oldest first, with movie and room names."""
+    with get_db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM flags WHERE resolved_at IS NULL ORDER BY created_at")]
+        names = {r["device_id"]: r["name"] for r in conn.execute("SELECT * FROM device_names")}
+    try:
+        details = _item_details({r["item_id"] for r in rows})
+    except Exception:
+        details = {}
+    for r in rows:
+        info = details.get(r["item_id"]) or {}
+        r["name"] = info.get("name") or r["item_id"]
+        if info.get("series"):  # an episode: say which show and episode
+            r["name"] = f'{info["series"]} S{info.get("season") or 0} E{info.get("episode") or 0} · {r["name"]}'
+        r["year"] = info.get("year")
+        r["runtime_ticks"] = info.get("runtime_ticks") or 0
+        r["room"] = names.get(r["device_id"]) or ""
+    return jsonify({"items": rows})
+
+
+@app.route("/api/flags/<int:flag_id>", methods=["DELETE"])
+def flag_resolve(flag_id):
+    """Marks a flag as dealt with (kept in the table, no longer listed)."""
+    with get_db() as conn:
+        conn.execute("UPDATE flags SET resolved_at = ? WHERE id = ?", (time.time(), flag_id))
         conn.commit()
     return "", 204
 
