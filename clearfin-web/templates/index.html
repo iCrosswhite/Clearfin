@@ -772,6 +772,7 @@
         <div id="copy-row">
             <button id="copy-btn" onclick="buildCopy()">Build now</button>
             <button id="keep-btn" onclick="keepCopy()" style="display:none" title="Holds this copy for 4 more days so the automatic cleanup leaves it alone.">Keep 4 more days</button>
+            <button id="delete-copy-btn" onclick="deleteCopy()" style="display:none" title="Deletes this movie's filtered copy to free space. Your marks are kept.">Delete copy</button>
             <span id="copy-text">Checking…</span>
         </div>
         <div id="copy-bar"><div></div></div>
@@ -1806,6 +1807,7 @@
 
         const keep = ' Unused copies are cleared automatically after 48 hours.';
         document.getElementById('keep-btn').style.display = st.state === 'ready' ? 'inline-block' : 'none';
+        document.getElementById('delete-copy-btn').style.display = (st.state === 'ready' || st.state === 'outdated') ? 'inline-block' : 'none';
         if (st.state === 'ready') {
             text.innerHTML = pill('ready', 'READY') + `The TV and iPhone will start right away. Built ${fmtBuilt(st.built_at)} · ${(st.size / 1e9).toFixed(1)} GB. ` +
                 (st.clears_at ? `Will be cleared ${fmtBuilt(st.clears_at)} unless it is played before then.` : keep.trim());
@@ -1844,6 +1846,17 @@
         try {
             const res = await fetch(`/api/keep/${currentItem.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ days: 4 }) });
             toast(res.ok ? 'Holding this copy for 4 more days ✓' : 'Could not hold it');
+        } catch { toast('Could not reach the Clearfin server'); }
+        refreshCopy();
+    }
+
+    async function deleteCopy() {
+        if (!currentItem) return;
+        if (!confirm('Delete this filtered copy? Your marks are kept. It is built again the next time the movie is played, which takes several minutes.')) return;
+        try {
+            const res = await fetch(`/api/filtered-copy/${currentItem.id}`, { method: 'DELETE' });
+            const body = await res.json().catch(() => ({}));
+            toast(res.ok ? `Filtered copy deleted — ${gb(body.freed)} freed` : (body.error || 'Could not delete the copy'));
         } catch { toast('Could not reach the Clearfin server'); }
         refreshCopy();
     }
