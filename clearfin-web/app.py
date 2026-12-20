@@ -888,6 +888,26 @@ def image(item_id):
     return Response(r.content, content_type=content_type)
 
 
+@app.route("/api/backdrop/<item_id>")
+def backdrop(item_id):
+    """The wide banner picture for a movie's page; falls back to the poster."""
+    for kind in ("Backdrop", "Thumb", "Primary"):
+        try:
+            r = requests.get(
+                f"{JELLYFIN_URL}/Items/{item_id}/Images/{kind}",
+                headers=jf_auth(JELLYFIN_API_KEY),
+                params={"maxWidth": 1400, "quality": 80},
+                timeout=10,
+            )
+        except Exception:
+            continue
+        if r.status_code == 200:
+            resp = Response(r.content, content_type=r.headers.get("Content-Type", "image/jpeg"))
+            resp.headers["Cache-Control"] = "public, max-age=86400"
+            return resp
+    return Response(status=404)
+
+
 @app.route("/api/segments/<item_id>", methods=["GET"])
 def get_segments(item_id):
     # The iPhone/Apple TV apps call this without `all` and must never see a
