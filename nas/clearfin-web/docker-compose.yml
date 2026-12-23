@@ -9,9 +9,22 @@ services:
     environment:
       - JELLYFIN_URL=${JELLYFIN_URL:-http://10.0.4.71:8096}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY}
+      # Home Videos page: lists and copies videos from Immich. Put a key with
+      # only asset.read, asset.view and asset.download in .env.
+      - IMMICH_API_KEY=${IMMICH_API_KEY:-}
     volumes:
       - ./templates:/app/templates
       - ./data:/data
       - /volume1/media:/media:ro
       - /volume1/media/ClearFinFiltered:/filtered
+      # The one writable media folder: videos copied from Immich land here.
+      - /volume1/media/HomeMovies:/homevideos
+    # Immich's network, to reach its face model for scanning home videos.
+    networks:
+      - default
+      - immich_default
     restart: unless-stopped
+
+networks:
+  immich_default:
+    external: true

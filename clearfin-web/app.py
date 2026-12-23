@@ -17,6 +17,8 @@ from pathlib import Path
 import requests
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
+import home_videos
+
 app = Flask(__name__)
 
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://10.0.4.71:8096").rstrip("/")
@@ -276,6 +278,9 @@ def init_db():
 
 with app.app_context():
     init_db()
+
+home_videos_page = home_videos.create_blueprint(JELLYFIN_URL, JELLYFIN_API_KEY, get_db)
+app.register_blueprint(home_videos_page)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -3361,6 +3366,7 @@ def start_background_threads():
     threading.Thread(target=_cleanup_loop, daemon=True).start()
     threading.Thread(target=_session_watcher, daemon=True).start()
     threading.Thread(target=_backup_loop, daemon=True).start()
+    home_videos_page.start()
 
 
 if __name__ == "__main__":

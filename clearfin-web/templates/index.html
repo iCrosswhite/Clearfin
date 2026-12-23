@@ -376,6 +376,75 @@
         }
         .storage-row button:hover { background: var(--danger); color: #fff; }
 
+        /* ── Home Videos ── */
+        #home-view { display: none; padding: 24px; }
+        #home-panes { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 22px; align-items: stretch; }
+        #home-panes > .tile:first-child { flex: 1 1 280px; }
+        #home-panes > .tile:last-child { flex: 2 1 420px; }
+        #home-panes .scroll { max-height: 460px; overflow-y: auto; }
+        #home-new { display: flex; gap: 8px; margin-bottom: 8px; }
+        #home-new input { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 0.85rem; }
+        .hv-btn { background: var(--card); color: var(--text); border: none; border-radius: 8px; padding: 7px 14px; font-size: 0.8rem; font-weight: 700; font-family: inherit; cursor: pointer; }
+        .hv-btn:disabled { opacity: 0.5; cursor: default; }
+        .hv-btn.primary { background: var(--accent); color: #fff; }
+        .hv-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+        .hv-row.active { background: var(--card); }
+        .hv-row span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .hv-row .count { color: var(--text-secondary); font-size: 0.75rem; }
+        .hv-row button { background: none; border: none; color: var(--text-secondary); cursor: pointer; }
+        .hv-row button:hover { color: var(--danger); }
+        .hv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+        .hv-grid.small { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+        .hv-card { background: var(--surface); border-radius: 10px; overflow: hidden; min-width: 0; }
+        .small .hv-card { background: var(--card); }
+        #home-grid .hv-card { cursor: pointer; }
+        .hv-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: var(--card); }
+        .hv-text { padding: 8px 10px 10px; font-size: 0.78rem; }
+        .hv-text b, .hv-text span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .hv-text span { color: var(--text-secondary); margin-top: 2px; }
+        .hv-text .hv-btn { width: 100%; margin-top: 8px; }
+        #home-bar { position: sticky; top: 70px; z-index: 50; background: var(--bg); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; margin-bottom: 4px; }
+        #home-bar .section-label { margin: 0 4px 0 0; }
+        .hv-section { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+        .hv-section h3 { font-size: 1.05rem; }
+        .hv-section span { flex: 1; color: var(--text-secondary); font-size: 0.8rem; }
+        #home-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        #home-picked { font-size: 0.82rem; color: var(--text-secondary); }
+        #home-target { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 0.82rem; max-width: 220px; }
+        #home-grid.selecting .hv-card { user-select: none; }
+        #home-grid .hv-card.picked { outline: 3px solid var(--accent-hover); outline-offset: -3px; }
+        #home-grid .hv-card.picked .hv-text b::before { content: '✓ '; }
+        #immich-tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+        #immich-grid .hv-card img { cursor: pointer; }
+        #immich-grid .hv-text .hv-btn + .hv-btn { margin-top: 4px; }
+        #immich-dialog { border: none; border-radius: 16px; background: var(--surface); color: var(--text); padding: 18px; width: min(820px, 94vw); margin: auto; }
+        #immich-dialog::backdrop { background: rgba(0,0,0,0.7); }
+        #immich-dialog video { width: 100%; max-height: 70vh; border-radius: 10px; background: #000; display: block; margin-bottom: 12px; }
+        #immich-dialog .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+        #immich-dialog .actions span { flex: 1; min-width: 0; font-size: 0.85rem; color: var(--text-secondary); }
+        #home-dialog { border: none; border-radius: 16px; background: var(--surface); color: var(--text); padding: 20px 22px; width: min(420px, 92vw); margin: auto; }
+        #home-dialog::backdrop { background: rgba(0,0,0,0.6); }
+        #home-dialog img { width: 100%; border-radius: 10px; margin-bottom: 12px; }
+        #home-dialog label { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 0.9rem; cursor: pointer; }
+        #home-dialog input { width: 16px; height: 16px; accent-color: var(--accent); }
+        #home-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+        #people-tile { margin-bottom: 22px; }
+        #people-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+        #people-head .section-label { margin: 0; }
+        #people-status { flex: 1; font-size: 0.8rem; color: var(--text-secondary); }
+        .face-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; max-height: 300px; overflow-y: auto; }
+        .face { width: 96px; text-align: center; font-size: 0.75rem; cursor: pointer; }
+        .face img { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; display: block; background: var(--card); margin-bottom: 4px; }
+        .face b, .face span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .face span { color: var(--text-secondary); }
+        .face .hv-btn { margin-top: 4px; padding: 4px 8px; font-size: 0.7rem; }
+        #face-dialog { border: none; border-radius: 16px; background: var(--surface); color: var(--text); padding: 20px; width: min(640px, 94vw); margin: auto; }
+        #face-dialog::backdrop { background: rgba(0,0,0,0.6); }
+        #face-dialog .face-row { max-height: 52vh; }
+        #face-dialog input[type=text] { width: 100%; background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 9px 12px; font: inherit; margin-bottom: 12px; }
+        #face-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+        .hv-check { display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 10px; }
+
         /* ── Undo delete ── */
         #undo-row { display: none; align-items: center; gap: 12px; margin: -4px 0 12px; }
         #undo-btn {
@@ -715,6 +784,7 @@
     <div id="lib-tabs">
         <button class="lib-tab active" id="tab-movies" onclick="setLibrary('movies')">Movies</button>
         <button class="lib-tab" id="tab-tv" onclick="setLibrary('tv')">TV Shows</button>
+        <button class="lib-tab" id="tab-home" onclick="showHome()">Home Videos</button>
         <button class="lib-tab" id="tab-queue" onclick="showQueue()">Queue<span id="queue-badge"></span></button>
     </div>
     <input id="search" type="search" placeholder="Search movies…" oninput="filterLibrary(this.value)">
@@ -754,6 +824,93 @@
         <div id="device-list"></div>
     </div>
 </div>
+
+<div id="home-view">
+    <div id="home-panes">
+        <div class="tile">
+            <p class="section-label">Collections</p>
+            <form id="home-new" onsubmit="createCollection(event)">
+                <input id="home-new-name" placeholder="New collection name" maxlength="80" required>
+                <button class="hv-btn primary">Add</button>
+            </form>
+            <div class="scroll" id="home-collections"></div>
+        </div>
+        <div class="tile">
+            <p class="section-label">Videos in Immich</p>
+            <p class="empty">Click a picture to watch it. Nothing here shows in Clearfin or Jellyfin until you approve it.</p>
+            <label class="hv-check"><input type="checkbox" id="immich-kids" checked> Let the kids watch what I approve</label>
+            <div id="immich-tabs">
+                <button class="lib-tab active" data-view="new" onclick="showImmich('new')">New</button>
+                <button class="lib-tab" data-view="approved" onclick="showImmich('approved')">Approved</button>
+                <button class="lib-tab" data-view="dismissed" onclick="showImmich('dismissed')">Dismissed</button>
+            </div>
+            <div class="scroll">
+                <div class="hv-grid small" id="immich-grid"></div>
+                <p class="empty" id="immich-note">Loading…</p>
+                <button class="hv-btn" id="immich-more" style="display:none" onclick="loadImmich()">Show more</button>
+            </div>
+        </div>
+    </div>
+    <div class="tile" id="people-tile">
+        <div id="people-head">
+            <p class="section-label">People</p>
+            <span id="people-status"></span>
+            <button class="hv-btn" id="people-scan" onclick="toggleScan()">Scan for faces</button>
+        </div>
+        <div class="face-row" id="people-named"></div>
+        <p class="section-label" id="people-unnamed-label" style="display:none">Who is this?</p>
+        <div class="face-row" id="people-unnamed"></div>
+    </div>
+    <div id="home-bar">
+        <p class="section-label" id="home-heading">Home Videos</p>
+        <button class="hv-btn" id="home-select" onclick="setSelecting(!selecting)">Select</button>
+        <div id="home-batch" style="display:none">
+            <span id="home-picked"></span>
+            <button class="hv-btn" onclick="selectAll()">Select all</button>
+            <button class="hv-btn" onclick="clearPicked()">Clear</button>
+            <select id="home-target" aria-label="Collection to add to"></select>
+            <button class="hv-btn primary" id="home-add" onclick="addPicked()">Add to collection</button>
+        </div>
+    </div>
+    <div class="hv-grid" id="home-grid"></div>
+</div>
+
+<dialog id="home-dialog">
+    <img id="home-dialog-img" alt="">
+    <p class="section-label" id="home-dialog-title"></p>
+    <div id="home-dialog-collections"></div>
+    <div id="home-dialog-groups"></div>
+    <label><input type="checkbox" id="home-dialog-hidden"> Hide from Home Videos</label>
+    <p class="empty" id="home-dialog-note"></p>
+    <div class="actions">
+        <button class="hv-btn" id="home-dialog-unapprove" style="margin-right:auto" onclick="unapproveFromDialog()">Unapprove</button>
+        <button class="hv-btn" onclick="document.getElementById('home-dialog').close()">Cancel</button>
+        <button class="hv-btn primary" id="home-dialog-save" onclick="saveHomeVideo()">Save</button>
+    </div>
+</dialog>
+
+<dialog id="immich-dialog" onclose="stopImmichPlayer()">
+    <video id="immich-player" controls playsinline></video>
+    <div class="actions">
+        <span id="immich-dialog-title"></span>
+        <button class="hv-btn" onclick="document.getElementById('immich-dialog').close()">Close</button>
+        <div id="immich-dialog-actions" style="display:flex;gap:8px"></div>
+    </div>
+</dialog>
+
+<dialog id="face-dialog">
+    <p class="section-label" id="face-title"></p>
+    <p class="empty" id="face-help"></p>
+    <input type="text" id="face-name" list="face-names" placeholder="Name" maxlength="80">
+    <label class="hv-check" id="face-birthday-row">Birthday <input type="date" id="face-birthday"></label>
+    <datalist id="face-names"></datalist>
+    <div class="face-row" id="face-list"></div>
+    <div class="actions">
+        <button class="hv-btn" id="face-ignore" onclick="ignoreFaces()">Don't ask about these</button>
+        <button class="hv-btn" onclick="document.getElementById('face-dialog').close()">Close</button>
+        <button class="hv-btn primary" id="face-save" onclick="saveFaces()">Save name</button>
+    </div>
+</dialog>
 
 <div id="episodes-view">
     <h2 id="series-title"></h2>
@@ -1052,7 +1209,7 @@
        differs. Episodes get a list rather than a grid because the useful
        information is the number and title, not the artwork. */
     async function setLibrary(kind) {
-        if (kind === libraryKind && !currentSeries && !queueOpen) return;
+        if (kind === libraryKind && !currentSeries && !queueOpen && !homeOpen) return;
         libraryKind = kind;
         currentSeries = null;
 
@@ -1196,6 +1353,7 @@
     }
 
     function showLibrary() {
+        leaveHome();
         stopPlayer();
         currentSeries = null;
         if (queueOpen) leaveQueue();
@@ -2293,6 +2451,7 @@
     }
 
     function showQueue() {
+        leaveHome();
         stopPlayer();
         currentSeries = null;
         queueOpen = true;
@@ -2532,6 +2691,519 @@
             .replace(/&/g,'&amp;').replace(/</g,'&lt;')
             .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }
+
+    /* ── Home Videos ── */
+    let homeOpen = false;
+    let homeData = { videos: [], collections: [] };
+    let homeFilter = null;       // collection id the grid is narrowed to
+    let homeEditing = null;      // video open in the dialog
+    let immichPage = 1;
+    let immichTimer;
+
+    function showHome() {
+        if (queueOpen) leaveQueue();
+        stopPlayer();
+        currentSeries = null;
+        homeOpen = true;
+        cameFromQueue = false;
+        ['library-view', 'episodes-view', 'detail-view'].forEach(id => document.getElementById(id).style.display = 'none');
+        document.getElementById('home-view').style.display = 'block';
+        document.getElementById('back-btn').style.display = 'none';
+        document.getElementById('search').style.display = 'none';
+        document.getElementById('lib-tabs').style.display = 'flex';
+        ['tab-movies', 'tab-tv', 'tab-queue'].forEach(id => document.getElementById(id).classList.remove('active'));
+        document.getElementById('tab-home').classList.add('active');
+        loadHome();
+        showImmich('new');
+        clearInterval(immichTimer);
+        immichTimer = setInterval(pollImmich, 5000);
+        loadPeople();
+        clearInterval(peopleTimer);
+        peopleTimer = setInterval(loadPeople, 20000);
+    }
+
+    function leaveHome() {
+        if (!homeOpen) return;
+        homeOpen = false;
+        clearInterval(immichTimer);
+        clearInterval(peopleTimer);
+        document.getElementById('home-view').style.display = 'none';
+        document.getElementById('tab-home').classList.remove('active');
+    }
+
+    async function homeRequest(url, options) {
+        try {
+            const r = await fetch(url, options);
+            const body = await r.json();
+            if (r.ok) return body;
+            toast(body.error || 'That didn\'t work');
+        } catch { toast('Could not reach the Clearfin server'); }
+        return null;
+    }
+
+    function jsonBody(method, data) {
+        return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
+    }
+
+    async function loadHome() {
+        const data = await homeRequest('/api/home');
+        if (!data) return;
+        homeData = data;
+        renderHome();
+    }
+
+    function homeDate(iso) {
+        return iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+    }
+
+    function renderHome() {
+        const isHidden = v => v.hidden || v.special;
+        const hidden = homeData.videos.filter(isHidden);
+        if (!(homeFilter === 'hidden' && hidden.length) && !homeData.collections.some(c => c.id === homeFilter)) homeFilter = null;
+        const list = document.getElementById('home-collections');
+        list.innerHTML = `<div class="hv-row ${homeFilter ? '' : 'active'}" data-id=""><span>All videos</span><span class="count">${homeData.videos.length - hidden.length}</span></div>` +
+            homeData.collections.map(c => `
+                <div class="hv-row ${homeFilter === c.id ? 'active' : ''}" data-id="${c.id}">
+                    <span>${esc(c.name)}</span><span class="count">${c.count}</span>
+                    <button title="Delete this collection" data-delete="${c.id}">✕</button>
+                </div>`).join('') +
+            (hidden.length ? `<div class="hv-row ${homeFilter === 'hidden' ? 'active' : ''}" data-id="hidden"><span>Hidden</span><span class="count">${hidden.length}</span></div>` : '');
+        list.querySelectorAll('.hv-row').forEach(row => row.addEventListener('click', e => {
+            if (e.target.dataset.delete) { deleteCollection(e.target.dataset.delete); return; }
+            homeFilter = row.dataset.id || null;
+            renderHome();
+        }));
+
+        const shown = homeData.videos.filter(v => homeFilter === 'hidden' ? isHidden(v)
+            : !isHidden(v) && (!homeFilter || v.collections.includes(homeFilter)));
+        const chosen = homeData.collections.find(c => c.id === homeFilter);
+        document.getElementById('home-heading').textContent = homeFilter === 'hidden' ? 'Hidden' : chosen ? chosen.name : 'Home Videos';
+        const grid = document.getElementById('home-grid');
+        const tile = v => {
+            const where = homeData.collections.filter(c => v.collections.includes(c.id)).map(c => c.name);
+            const state = v.special ? 'Special folder' : where.join(', ');
+            const length = v.ticks < 600_000_000 ? `${Math.round((v.ticks || 0) / 10_000_000)}s` : formatRuntime(v.ticks);
+            return `
+                <div class="hv-card" data-id="${v.id}">
+                    <img src="/api/home/thumb/${v.id}" loading="lazy" alt="">
+                    <div class="hv-text"><b>${esc(v.name)}</b><span>${homeDate(v.date)} · ${length}</span><span>${esc(state) || '&nbsp;'}</span></div>
+                </div>`;
+        };
+        // Vacation and Birthdays are split into trips and parties.
+        const sections = new Map();
+        shown.forEach(v => {
+            const name = v.groups[homeFilter] || '';
+            if (!sections.has(name)) sections.set(name, []);
+            sections.get(name).push(v);
+        });
+        grid.innerHTML = [...sections].map(([name, videos]) => (name
+            ? `<div class="hv-section"><h3>${esc(name)}</h3><span>${videos.length}</span><button class="hv-btn" data-group="${esc(name)}">Rename</button></div>` : '')
+            + videos.map(tile).join('')).join('') || '<p class="empty">Nothing here yet. Click a video under All videos to add it.</p>';
+        grid.querySelectorAll('.hv-section button').forEach(button => button.addEventListener('click', () =>
+            renameGroup(button.dataset.group, sections.get(button.dataset.group).map(v => v.id))));
+        grid.querySelectorAll('.hv-card').forEach(card =>
+            card.addEventListener('click', e => selecting ? pickCard(card, e.shiftKey) : openHomeVideo(card.dataset.id)));
+        const target = document.getElementById('home-target');
+        const chosenTarget = target.value;
+        target.innerHTML = '<option value="">Choose a collection…</option>' +
+            homeData.collections.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('') +
+            '<option value="new">New collection…</option>';
+        if ([...target.options].some(o => o.value === chosenTarget)) target.value = chosenTarget;
+        showPicked();
+    }
+
+    async function renameGroup(current, videos, box = homeFilter) {
+        const name = prompt('Name this group. Leave it blank to go back to the automatic name.', current);
+        if (name === null) return;
+        await homeRequest(`/api/home/collections/${box}/group-name`, jsonBody('POST', { name, videos }));
+        loadHome();
+    }
+
+    /* ── Picking several videos at once ── */
+    let selecting = false;
+    const picked = new Set();
+    let lastPicked = null;       // where a shift-click range starts
+
+    function setSelecting(on) {
+        selecting = on;
+        picked.clear();
+        lastPicked = null;
+        document.getElementById('home-select').textContent = on ? 'Done' : 'Select';
+        document.getElementById('home-batch').style.display = on ? '' : 'none';
+        showPicked();
+    }
+
+    function gridIds() {
+        return [...document.querySelectorAll('#home-grid .hv-card')].map(c => c.dataset.id);
+    }
+
+    function pickCard(card, range) {
+        const id = card.dataset.id;
+        const ids = gridIds();
+        if (range && ids.includes(lastPicked)) {
+            const [from, to] = [ids.indexOf(lastPicked), ids.indexOf(id)].sort((a, b) => a - b);
+            ids.slice(from, to + 1).forEach(i => picked.add(i));
+        } else if (picked.has(id)) picked.delete(id);
+        else picked.add(id);
+        lastPicked = id;
+        showPicked();
+    }
+
+    function selectAll() { gridIds().forEach(id => picked.add(id)); showPicked(); }
+    function clearPicked() { picked.clear(); showPicked(); }
+
+    function showPicked() {
+        // Only what's on screen counts, so nothing hidden by a filter gets added.
+        const showing = new Set(gridIds());
+        [...picked].forEach(id => { if (!showing.has(id)) picked.delete(id); });
+        document.getElementById('home-grid').classList.toggle('selecting', selecting);
+        document.querySelectorAll('#home-grid .hv-card').forEach(c => c.classList.toggle('picked', picked.has(c.dataset.id)));
+        document.getElementById('home-picked').textContent = picked.size ? `${picked.size} selected` : 'Click videos; shift-click for a range';
+    }
+
+    async function addPicked() {
+        const target = document.getElementById('home-target');
+        if (!picked.size) { toast('Pick some videos first'); return; }
+        if (!target.value) { toast('Choose a collection'); return; }
+        const videos = [...picked];
+        const button = document.getElementById('home-add');
+        let id = target.value, name = target.selectedOptions[0].textContent;
+        if (id === 'new') {
+            name = (prompt('Name for the new collection') || '').trim();
+            if (!name) return;
+        }
+        button.disabled = true;
+        if (id === 'new') id = (await homeRequest('/api/home/collections', jsonBody('POST', { name })))?.id;
+        const done = id && await homeRequest(`/api/home/collections/${id}/videos`, jsonBody('POST', { videos }));
+        button.disabled = false;
+        if (done) { toast(`Added ${done.added} to ${name}`); clearPicked(); }
+        await loadHome();
+        if (id) target.value = id;
+    }
+
+    function openHomeVideo(id) {
+        const video = homeData.videos.find(v => v.id === id);
+        if (!video) return;
+        homeEditing = video;
+        document.getElementById('home-dialog-img').src = `/api/home/thumb/${id}`;
+        document.getElementById('home-dialog-title').textContent = `${video.name} · ${homeDate(video.date)}`;
+        document.getElementById('home-dialog-collections').innerHTML = homeData.collections.map(c =>
+            `<label><input type="checkbox" value="${c.id}" ${video.collections.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`
+        ).join('') || '<p class="empty">No collections yet. Make one in the Collections pane.</p>';
+        document.getElementById('home-dialog-groups').innerHTML = homeData.collections.filter(c => video.groups[c.id]).map(c =>
+            `<p class="empty">${esc(c.name)} group: ${esc(video.groups[c.id])} <button class="hv-btn" data-box="${c.id}">Change</button></p>`).join('');
+        document.querySelectorAll('#home-dialog-groups button').forEach(button => button.addEventListener('click', async () => {
+            document.getElementById('home-dialog').close();
+            await renameGroup(video.groups[button.dataset.box], [video.id], button.dataset.box);
+        }));
+        document.getElementById('home-dialog-hidden').checked = video.hidden;
+        document.getElementById('home-dialog-note').textContent =
+            video.special ? 'This one is in the Special folder, so it stays out of the main list either way.' : '';
+        document.getElementById('home-dialog-save').disabled = false;
+        document.getElementById('home-dialog-unapprove').style.display = video.approved ? '' : 'none';
+        document.getElementById('home-dialog').showModal();
+    }
+
+    async function saveHomeVideo() {
+        const button = document.getElementById('home-dialog-save');
+        button.disabled = true;
+        const ok = await homeRequest(`/api/home/videos/${homeEditing.id}`, jsonBody('PUT', {
+            collections: [...document.querySelectorAll('#home-dialog-collections input:checked')].map(i => i.value),
+            hidden: document.getElementById('home-dialog-hidden').checked,
+        }));
+        document.getElementById('home-dialog').close();
+        if (ok) toast('Saved');
+        loadHome();
+    }
+
+    async function unapprove(assetId) {
+        if (!confirm('Unapprove this video? It is removed from Clearfin and Jellyfin. The original stays in Immich.')) return false;
+        if (!await homeRequest(`/api/home/immich/${assetId}`, { method: 'DELETE' })) return false;
+        toast('Unapproved');
+        loadHome();
+        return true;
+    }
+
+    async function unapproveFromDialog() {
+        if (!await unapprove(homeEditing.approved)) return;
+        document.getElementById('home-dialog').close();
+        showImmich(immichView);
+    }
+
+    async function createCollection(event) {
+        event.preventDefault();
+        const input = document.getElementById('home-new-name');
+        if (await homeRequest('/api/home/collections', jsonBody('POST', { name: input.value }))) input.value = '';
+        loadHome();
+    }
+
+    async function deleteCollection(id) {
+        const c = homeData.collections.find(x => x.id === id);
+        if (!c || !confirm(`Delete the collection “${c.name}”? The videos in it are not deleted.`)) return;
+        await homeRequest(`/api/home/collections/${id}`, { method: 'DELETE' });
+        loadHome();
+    }
+
+    const immichLabels = { waiting: 'Waiting…', copying: 'Copying…', scanning: 'Jellyfin is scanning…' };
+    const immichEmpty = { new: 'Nothing new to look at.', approved: 'Nothing approved yet.', dismissed: 'Nothing dismissed.' };
+
+    let immichView = 'new';
+    let immichLoad = 0;          // ignores answers for a list that's been left
+
+    function showImmich(view) {
+        immichView = view;
+        immichPage = 1;
+        document.getElementById('immich-grid').innerHTML = '';
+        document.getElementById('immich-note').textContent = 'Loading…';
+        document.querySelectorAll('#immich-tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+        loadImmich();
+    }
+
+    function immichCounts(counts) {
+        document.querySelector('#immich-tabs [data-view="approved"]').textContent = `Approved (${counts.approved})`;
+        document.querySelector('#immich-tabs [data-view="dismissed"]').textContent = `Dismissed (${counts.dismissed})`;
+    }
+
+    async function refreshImmichCounts() {
+        const data = await homeRequest(`/api/home/immich?view=dismissed`);
+        if (data && data.counts) immichCounts(data.counts);
+    }
+
+    /* The buttons a video gets depend on which list it's in. */
+    function immichActions(video) {
+        if (immichView === 'approved') return [['unapprove', immichLabels[video.status] || 'Unapprove']];
+        const approve = ['approve', video.status === 'error' ? 'Failed. Try again' : 'Approve'];
+        return immichView === 'dismissed' ? [approve, ['restore', 'Put back']] : [approve, ['dismiss', 'Dismiss']];
+    }
+
+    async function immichDo(action, video) {
+        const url = `/api/home/immich/${video.id}`;
+        let ok;
+        if (action === 'approve') ok = await homeRequest(url, jsonBody('POST', { kids: document.getElementById('immich-kids').checked }));
+        else if (action === 'dismiss') ok = await homeRequest(`${url}/dismiss`, { method: 'POST' });
+        else if (action === 'restore') ok = await homeRequest(`${url}/dismiss`, { method: 'DELETE' });
+        else ok = await unapprove(video.id);
+        if (!ok) return false;
+        removeImmichCard(video.id);
+        return true;
+    }
+
+    /* It has moved to another list, so take it out of this one. */
+    function removeImmichCard(assetId) {
+        document.querySelector(`#immich-grid .hv-card[data-asset="${assetId}"]`)?.remove();
+        refreshImmichCounts();
+        const grid = document.getElementById('immich-grid');
+        const more = document.getElementById('immich-more');
+        if (!grid.children.length) {
+            if (more.style.display !== 'none') showImmich(immichView);
+            else document.getElementById('immich-note').textContent = immichEmpty[immichView];
+        }
+    }
+
+    function watchImmich(video) {
+        const player = document.getElementById('immich-player');
+        player.src = `/api/home/immich/play/${video.id}`;
+        document.getElementById('immich-dialog-title').textContent = `${video.name || ''} · ${homeDate(video.date)}`;
+        const actions = document.getElementById('immich-dialog-actions');
+        actions.innerHTML = '';
+        immichActions(video).forEach(([action, label], index) => {
+            const button = document.createElement('button');
+            button.className = index ? 'hv-btn' : 'hv-btn primary';
+            button.textContent = label;
+            button.disabled = ['waiting', 'copying', 'scanning'].includes(video.status) && immichView === 'approved';
+            button.addEventListener('click', async () => {
+                button.disabled = true;
+                if (await immichDo(action, video)) document.getElementById('immich-dialog').close();
+                else button.disabled = false;
+            });
+            actions.appendChild(button);
+        });
+        document.getElementById('immich-dialog').showModal();
+        player.play().catch(() => {});
+    }
+
+    function stopImmichPlayer() {
+        const player = document.getElementById('immich-player');
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+    }
+
+    async function loadImmich() {
+        const note = document.getElementById('immich-note');
+        const more = document.getElementById('immich-more');
+        const load = ++immichLoad;
+        more.style.display = 'none';
+        const data = await homeRequest(`/api/home/immich?view=${immichView}&page=${immichPage}`);
+        if (load !== immichLoad) return;
+        if (!data) { note.textContent = 'Could not load Immich videos.'; return; }
+        if (data.counts) immichCounts(data.counts);
+        note.textContent = !data.configured ? 'Immich isn\'t connected yet: it needs an API key on the server.'
+            : (immichPage === 1 && !data.videos.length ? immichEmpty[immichView] : '');
+        const grid = document.getElementById('immich-grid');
+        data.videos.forEach(v => {
+            const card = document.createElement('div');
+            card.className = 'hv-card';
+            card.dataset.asset = v.id;
+            card.dataset.status = v.status || '';
+            card.innerHTML = `<img src="/api/home/immich/thumb/${v.id}" loading="lazy" alt="">
+                <div class="hv-text"><b>${esc(v.name || '')}</b><span>${homeDate(v.date)}</span></div>`;
+            immichActions(v).forEach(([action, label], index) => {
+                const button = document.createElement('button');
+                button.className = index || action === 'unapprove' ? 'hv-btn' : 'hv-btn primary';
+                button.textContent = label;
+                button.title = v.error || '';
+                button.disabled = action === 'unapprove' && ['waiting', 'copying', 'scanning'].includes(v.status);
+                button.addEventListener('click', async () => {
+                    button.disabled = true;
+                    if (!await immichDo(action, v)) button.disabled = false;
+                });
+                card.querySelector('.hv-text').appendChild(button);
+            });
+            card.querySelector('img').addEventListener('click', () => watchImmich(v));
+            grid.appendChild(card);
+        });
+        if (data.next) { immichPage = Number(data.next); more.style.display = 'inline-block'; }
+    }
+
+    /* Moves the Approved list's buttons along while videos are still copying. */
+    async function pollImmich() {
+        if (immichView !== 'approved') return;
+        const busy = [...document.querySelectorAll('#immich-grid .hv-card')]
+            .filter(c => ['waiting', 'copying', 'scanning'].includes(c.dataset.status));
+        if (!busy.length) return;
+        const states = await (await fetch('/api/home/immich/status')).json();
+        let finished = false;
+        busy.forEach(card => {
+            const s = states[card.dataset.asset];
+            if (!s) return;
+            const button = card.querySelector('button');
+            card.dataset.status = s.status;
+            button.textContent = immichLabels[s.status] || 'Unapprove';
+            button.disabled = ['waiting', 'copying', 'scanning'].includes(s.status);
+            button.title = s.error || '';
+            finished = finished || s.status === 'done';
+        });
+        if (finished) loadHome();
+    }
+
+    /* ── People ── */
+    let peopleData = { people: [], groups: [], scan: {} };
+    let peopleTimer;
+    let facePerson = null;       // set while the dialog shows a named person
+
+    function faceImg(id) { return `<img src="/api/home/faces/crop/${id}" loading="lazy" alt="">`; }
+
+    async function loadPeople() {
+        // Don't redraw underneath an open dialog.
+        if (document.getElementById('face-dialog').open) return;
+        const data = await homeRequest('/api/home/faces');
+        if (!data) return;
+        peopleData = data;
+        renderPeople();
+    }
+
+    function renderPeople() {
+        const { scan, people, groups, more } = peopleData;
+        document.getElementById('people-scan').textContent = scan.on ? 'Stop scanning' : 'Scan for faces';
+        let status = scan.done ? `${scan.done} of ${scan.total} videos scanned` : 'Videos haven\'t been scanned yet';
+        if (scan.on && scan.paused) status += ' · waiting while someone is watching';
+        else if (scan.on && scan.current) status += ` · looking at ${scan.current}`;
+        if (more) status += ` · ${more} more unnamed groups after these`;
+        document.getElementById('people-status').textContent = status;
+
+        const named = document.getElementById('people-named');
+        named.innerHTML = people.map((p, i) => `
+            <div class="face" data-index="${i}">${faceImg(p.faces[0].id)}<b>${esc(p.name)}</b><span>${p.videos} video${p.videos === 1 ? '' : 's'}</span>
+                ${p.collection ? '<span>In collections ✓</span>' : '<button class="hv-btn">Make collection</button>'}</div>`).join('');
+        named.querySelectorAll('.face').forEach(el => el.addEventListener('click', async e => {
+            const person = people[el.dataset.index];
+            if (e.target.tagName === 'BUTTON') {
+                e.target.disabled = true;
+                if (await homeRequest(`/api/home/people/${person.id}/collection`, { method: 'POST' })) toast(`Made the ${person.name} collection`);
+                loadPeople();
+                loadHome();
+            } else openPerson(person);
+        }));
+
+        document.getElementById('people-unnamed-label').style.display = groups.length ? '' : 'none';
+        const unnamed = document.getElementById('people-unnamed');
+        unnamed.innerHTML = groups.map((g, i) => `
+            <div class="face" data-index="${i}">${faceImg(g.faces[0].id)}<b>${g.suggestion ? esc(g.suggestion) + '?' : '&nbsp;'}</b><span>${g.faces.length} video${g.faces.length === 1 ? '' : 's'}</span></div>`).join('');
+        unnamed.querySelectorAll('.face').forEach(el =>
+            el.addEventListener('click', () => openGroup(groups[el.dataset.index])));
+    }
+
+    function showFaceDialog(title, help, naming) {
+        document.getElementById('face-title').textContent = title;
+        document.getElementById('face-help').textContent = help;
+        document.getElementById('face-ignore').style.display = naming ? '' : 'none';
+        document.getElementById('face-birthday-row').style.display = naming ? 'none' : '';
+        document.getElementById('face-save').textContent = naming ? 'Save name' : 'Rename';
+        document.getElementById('face-names').innerHTML = peopleData.people.map(p => `<option value="${esc(p.name)}">`).join('');
+        document.getElementById('face-dialog').showModal();
+    }
+
+    function openGroup(group) {
+        facePerson = null;
+        document.getElementById('face-name').value = group.suggestion || '';
+        document.getElementById('face-list').innerHTML = group.faces.map(f => `
+            <label class="face">${faceImg(f.id)}<b>${esc(f.video)}</b><span>${homeDate(f.date)}</span><input type="checkbox" value="${f.id}" checked></label>`).join('');
+        showFaceDialog(group.suggestion ? `Is this ${group.suggestion}?` : 'Who is this?', 'Untick anyone who is someone else, then save the name.', true);
+    }
+
+    function openPerson(person) {
+        facePerson = person;
+        document.getElementById('face-name').value = person.name;
+        const birthday = document.getElementById('face-birthday');
+        birthday.value = person.birthday || '';
+        birthday.onchange = async () => {
+            if (await homeRequest(`/api/home/people/${person.id}/birthday`, jsonBody('PUT', { birthday: birthday.value }))) {
+                person.birthday = birthday.value;
+                toast('Birthday saved');
+            }
+        };
+        document.getElementById('face-list').innerHTML = person.faces.map(f => `
+            <div class="face">${faceImg(f.id)}<b>${esc(f.video)}</b><span>${homeDate(f.date)}</span><button class="hv-btn" data-face="${f.id}">Not them</button></div>`).join('');
+        document.getElementById('face-list').querySelectorAll('button').forEach(button => button.addEventListener('click', async () => {
+            button.disabled = true;
+            if (await homeRequest(`/api/home/faces/${button.dataset.face}/not-them`, { method: 'POST' })) button.closest('.face').remove();
+        }));
+        showFaceDialog(person.name, 'To change the name, edit it and press Rename. A birthday is used to sort the Birthdays collection. Press “Not them” on any that are wrong.', false);
+    }
+
+    function tickedFaces(ticked) {
+        return [...document.querySelectorAll('#face-list input')].filter(i => i.checked === ticked).map(i => Number(i.value));
+    }
+
+    async function renamePerson() {
+        const name = document.getElementById('face-name').value.trim();
+        if (!name || name === facePerson.name) { document.getElementById('face-dialog').close(); return; }
+        const other = peopleData.people.find(p => p.id !== facePerson.id && p.name.toLowerCase() === name.toLowerCase());
+        if (other && !confirm(`There is already a ${other.name}. Join the two into one person?`)) return;
+        if (await homeRequest(`/api/home/people/${facePerson.id}`, jsonBody('PUT', { name })))
+            document.getElementById('face-dialog').close();
+    }
+
+    async function saveFaces() {
+        if (facePerson) return renamePerson();
+        const ok = await homeRequest('/api/home/faces/name', jsonBody('POST', {
+            name: document.getElementById('face-name').value, faces: tickedFaces(true), notThem: tickedFaces(false),
+        }));
+        if (ok) document.getElementById('face-dialog').close();
+    }
+
+    async function ignoreFaces() {
+        if (await homeRequest('/api/home/faces/ignore', jsonBody('POST', { faces: tickedFaces(true) })))
+            document.getElementById('face-dialog').close();
+    }
+
+    async function toggleScan() {
+        await homeRequest('/api/home/faces/scan', jsonBody('POST', { on: !peopleData.scan.on }));
+        loadPeople();
+    }
+
+    document.getElementById('face-dialog').addEventListener('close', () => { loadPeople(); loadHome(); });
 
     loadMovies();
     refreshFlags();

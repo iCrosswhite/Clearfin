@@ -280,7 +280,16 @@ private struct ItemLibraryBody<Content: View>: View {
         self.content = content()
     }
 
+    @ViewBuilder
     var body: some View {
+        if viewModel.library.parent.collectionType == .homevideos {
+            HomeMoviesView(parent: viewModel.library.parent)
+        } else {
+            standardBody
+        }
+    }
+
+    private var standardBody: some View {
         content
             .letterPickerBar(filterViewModel: filterViewModel)
             .onFirstAppear {

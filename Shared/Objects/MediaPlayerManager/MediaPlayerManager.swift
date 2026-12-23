@@ -201,7 +201,8 @@ final class MediaPlayerManager: ViewModel {
                 guard let chapters = item.fullChapterInfo, chapters.isNotEmpty else { return nil }
                 return MediaChaptersSupplement(chapters: chapters)
             case .queue:
-                return queue
+                // Home movies have their own grid; no episode-style drawer.
+                return queue?.id == HomeMovieQueue.queueID ? nil : queue
             case .people:
                 guard let people = item.people?.filter({ $0.type?.isSupported == true }), people.isNotEmpty else { return nil }
                 return MediaPeopleSupplement(people: people)
@@ -290,7 +291,9 @@ final class MediaPlayerManager: ViewModel {
             return
         }
 
-        if let nextItem = queue?.nextItem, try authenticatedUser.data.configuration?.enableNextEpisodeAutoPlay == true {
+        if let nextItem = queue?.nextItem,
+           try queue?.id == HomeMovieQueue.queueID || authenticatedUser.data.configuration?.enableNextEpisodeAutoPlay == true
+        {
             await self.playNewItem(provider: nextItem)
         } else {
             await self.stop()
