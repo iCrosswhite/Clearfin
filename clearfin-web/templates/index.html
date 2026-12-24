@@ -405,6 +405,9 @@
         .hv-text .hv-btn { width: 100%; margin-top: 8px; }
         #home-bar { position: sticky; top: 70px; z-index: 50; background: var(--bg); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; margin-bottom: 4px; }
         #home-bar .section-label { margin: 0 4px 0 0; }
+        #home-years { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+        #home-years:empty { display: none; }
+        #home-years .hv-btn { padding: 5px 12px; }
         .hv-section { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; margin-top: 10px; }
         .hv-section h3 { font-size: 1.05rem; }
         .hv-section span { flex: 1; color: var(--text-secondary); font-size: 0.8rem; }
@@ -862,6 +865,7 @@
         <div class="face-row" id="people-unnamed"></div>
     </div>
     <div id="home-bar">
+        <div id="home-years" aria-label="Show one year"></div>
         <p class="section-label" id="home-heading">Home Videos</p>
         <button class="hv-btn" id="home-select" onclick="setSelecting(!selecting)">Select</button>
         <div id="home-batch" style="display:none">
@@ -2774,8 +2778,9 @@
             renderHome();
         }));
 
-        const shown = homeData.videos.filter(v => homeFilter === 'hidden' ? isHidden(v)
+        const inView = homeData.videos.filter(v => homeFilter === 'hidden' ? isHidden(v)
             : !isHidden(v) && (!homeFilter || v.collections.includes(homeFilter)));
+        const shown = renderYears(inView);
         const chosen = homeData.collections.find(c => c.id === homeFilter);
         document.getElementById('home-heading').textContent = homeFilter === 'hidden' ? 'Hidden' : chosen ? chosen.name : 'Home Videos';
         const grid = document.getElementById('home-grid');
@@ -2800,7 +2805,8 @@
             ? `<div class="hv-section"><h3>${esc(name)}</h3><span>${videos.length}</span><button class="hv-btn" data-group="${esc(name)}">Rename</button></div>` : '')
             + videos.map(tile).join('')).join('') || '<p class="empty">Nothing here yet. Click a video under All videos to add it.</p>';
         grid.querySelectorAll('.hv-section button').forEach(button => button.addEventListener('click', () =>
-            renameGroup(button.dataset.group, sections.get(button.dataset.group).map(v => v.id))));
+            // The whole group, including any of it in a year that isn't showing.
+            renameGroup(button.dataset.group, inView.filter(v => v.groups[homeFilter] === button.dataset.group).map(v => v.id))));
         grid.querySelectorAll('.hv-card').forEach(card =>
             card.addEventListener('click', e => selecting ? pickCard(card, e.shiftKey) : openHomeVideo(card.dataset.id)));
         const target = document.getElementById('home-target');
@@ -2810,6 +2816,30 @@
             '<option value="new">New collection…</option>';
         if ([...target.options].some(o => o.value === chosenTarget)) target.value = chosenTarget;
         showPicked();
+    }
+
+    let homeYear = null;         // null shows every year
+
+    function yearOf(v) {
+        return v.date ? String(new Date(v.date).getFullYear()) : 'No date';
+    }
+
+    // One button per year in the current view; returns the videos to show.
+    function renderYears(videos) {
+        const counts = new Map();
+        videos.forEach(v => counts.set(yearOf(v), (counts.get(yearOf(v)) || 0) + 1));
+        if (!counts.has(homeYear)) homeYear = null;
+        const years = [...counts.keys()].sort((a, b) => (Number(b) || 0) - (Number(a) || 0));
+        const button = (year, label, count) =>
+            `<button class="hv-btn ${homeYear === year ? 'primary' : ''}" data-year="${year || ''}" title="${count} video${count === 1 ? '' : 's'}" aria-pressed="${homeYear === year}">${label}</button>`;
+        const bar = document.getElementById('home-years');
+        bar.innerHTML = years.length > 1
+            ? button(null, 'All years', videos.length) + years.map(y => button(y, y, counts.get(y))).join('') : '';
+        bar.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+            homeYear = b.dataset.year || null;
+            renderHome();
+        }));
+        return homeYear ? videos.filter(v => yearOf(v) === homeYear) : videos;
     }
 
     async function renameGroup(current, videos, box = homeFilter) {
