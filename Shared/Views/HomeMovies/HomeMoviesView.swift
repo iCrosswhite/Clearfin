@@ -15,8 +15,9 @@ import SwiftUI
 /// grid, whatever folder it sits in, with a year bar in place of the letter bar.
 /// Videos in a "Special" folder, or tagged "Hidden" from the web page, are kept
 /// out of that grid and only appear when "Special" is chosen on the bar.
-/// Collections made on the web page are listed above the grid. Vacations show
-/// one cover per trip, which opens that trip's videos.
+/// Collections made on the web page are listed above the grid. A collection's
+/// subcategories (trips, birthday parties and so on) each show as one cover,
+/// which opens that group's videos.
 struct HomeMoviesView: View {
 
     let parent: BaseItemDto
@@ -40,7 +41,7 @@ struct HomeMoviesView: View {
     @State
     private var showsSpecial = false
     @State
-    private var openTripName: String?
+    private var openGroupName: String?
     @State
     private var isLoading = true
     @State
@@ -62,20 +63,20 @@ struct HomeMoviesView: View {
         collections.first { $0.id == selectedCollectionID }
     }
 
-    private var showsVacations: Bool {
-        !showsSpecial && ["vacation", "vacations"].contains(selectedCollection?.name.lowercased())
+    private var showsCovers: Bool {
+        filteredVideos.contains { groupName(of: $0).isNotEmpty }
     }
 
-    /// The trip that is open, unless it has since been renamed or removed.
-    private var openTrip: String? {
-        guard showsVacations, let openTripName, filteredVideos.contains(where: { groupName(of: $0) == openTripName })
+    /// The group that is open, unless it has since been renamed or removed.
+    private var openGroup: String? {
+        guard let openGroupName, filteredVideos.contains(where: { groupName(of: $0) == openGroupName })
         else { return nil }
-        return openTripName
+        return openGroupName
     }
 
     private var visibleVideos: [BaseItemDto] {
-        guard let openTrip else { return filteredVideos }
-        return filteredVideos.filter { groupName(of: $0) == openTrip }
+        guard let openGroup else { return filteredVideos }
+        return filteredVideos.filter { groupName(of: $0) == openGroup }
     }
 
     private var filteredVideos: [BaseItemDto] {
@@ -89,8 +90,8 @@ struct HomeMoviesView: View {
         return everydayVideos.filter { $0.homeMovieYear == selectedYear }
     }
 
-    /// The Vacation and Birthdays collections are split into trips and parties,
-    /// which the server records as tags such as "Vacation: Laguna Beach 2025".
+    /// The server records a video's subcategory as a tag naming the collection
+    /// and the group, such as "Vacation: Laguna Beach 2025".
     private func groupName(of video: BaseItemDto) -> String {
         guard !showsSpecial, let selectedCollection else { return "" }
         let prefix = "\(selectedCollection.name): "
@@ -154,11 +155,11 @@ struct HomeMoviesView: View {
                     collectionBar
                 }
 
-                if openTrip != nil {
+                if openGroup != nil {
                     Button {
-                        openTripName = nil
+                        openGroupName = nil
                     } label: {
-                        Label("All Vacations", systemImage: "chevron.left")
+                        Label("Back to \(selectedCollection?.name ?? "Collection")", systemImage: "chevron.left")
                             .font(.headline)
                     }
                     .buttonStyle(.bordered)
@@ -170,7 +171,7 @@ struct HomeMoviesView: View {
                 } label: {
                     Label(
                         showsSpecial ? "Play All Special"
-                            : openTrip.map { "Play All \($0)" }
+                            : openGroup.map { "Play All \($0)" }
                             ?? selectedCollection.map { "Play All \($0.name)" }
                             ?? selectedYear.map { "Play All \(String($0))" }
                             ?? "Play All",
@@ -181,8 +182,8 @@ struct HomeMoviesView: View {
                 }
                 .buttonStyle(.bordered)
 
-                if showsVacations, openTrip == nil {
-                    vacationCovers
+                if showsCovers, openGroup == nil {
+                    groupCovers
                 } else {
                     ForEach(sections, id: \.title) { section in
                         if section.title.isNotEmpty {
@@ -198,11 +199,11 @@ struct HomeMoviesView: View {
             .padding(UIDevice.isTV ? 40 : 16)
         }
         .focusSection()
-        // Opening or closing a trip starts again from the top.
-        .id(openTrip)
+        // Opening or closing a group starts again from the top.
+        .id(openGroup)
         #if os(tvOS)
-            // The remote's back button closes the trip before leaving the screen.
-                .onExitCommand(perform: openTrip == nil ? nil : { openTripName = nil })
+            // The remote's back button closes the group before leaving the screen.
+                .onExitCommand(perform: openGroup == nil ? nil : { openGroupName = nil })
         #endif
     }
 
@@ -214,15 +215,15 @@ struct HomeMoviesView: View {
         }
     }
 
-    /// One cover for each trip, then any videos that belong to no trip.
+    /// One cover for each group, then any videos that belong to none.
     @ViewBuilder
-    private var vacationCovers: some View {
-        let trips = sections.filter(\.title.isNotEmpty)
+    private var groupCovers: some View {
+        let groups = sections.filter(\.title.isNotEmpty)
         let loose = sections.first { $0.title.isEmpty }?.videos ?? []
 
         LazyVGrid(columns: columns, spacing: UIDevice.isTV ? 50 : 16) {
-            ForEach(trips, id: \.title) { trip in
-                tripCover(trip.title, videos: trip.videos)
+            ForEach(groups, id: \.title) { group in
+                groupCover(group.title, videos: group.videos)
             }
         }
 
@@ -231,12 +232,12 @@ struct HomeMoviesView: View {
         }
     }
 
-    private func tripCover(_ title: String, videos: [BaseItemDto]) -> some View {
+    private func groupCover(_ title: String, videos: [BaseItemDto]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                openTripName = title
+                openGroupName = title
             } label: {
-                // From the middle of the trip, past the drive there.
+                // From the middle of the group, past the drive or the setting up.
                 PosterImage(item: videos[videos.count / 2], type: .landscape, size: .medium)
                     .overlay(alignment: .bottomTrailing) {
                         badge(videos.count == 1 ? "1 video" : "\(videos.count) videos")
@@ -272,7 +273,7 @@ struct HomeMoviesView: View {
                     Button {
                         // Choosing the same collection again clears it.
                         selectedCollectionID = selectedCollectionID == collection.id ? nil : collection.id
-                        openTripName = nil
+                        openGroupName = nil
                         selectedYear = nil
                         showsSpecial = false
                     } label: {
@@ -333,7 +334,7 @@ struct HomeMoviesView: View {
             VStack(spacing: UIDevice.isTV ? 12 : 4) {
                 yearButton("All", isSelected: selectedYear == nil && selectedCollectionID == nil && !showsSpecial) {
                     selectedCollectionID = nil
-                    openTripName = nil
+                    openGroupName = nil
                     selectedYear = nil
                     showsSpecial = false
                 }

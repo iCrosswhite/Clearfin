@@ -874,6 +874,7 @@
             <button class="hv-btn" onclick="clearPicked()">Clear</button>
             <select id="home-target" aria-label="Collection to add to"></select>
             <button class="hv-btn primary" id="home-add" onclick="addPicked()">Add to collection</button>
+            <button class="hv-btn" onclick="groupPicked()" title="Make a group inside the collection you're viewing">Group</button>
         </div>
     </div>
     <div class="hv-grid" id="home-grid"></div>
@@ -2846,6 +2847,19 @@
         const name = prompt('Name this group. Leave it blank to go back to the automatic name.', current);
         if (name === null) return;
         await homeRequest(`/api/home/collections/${box}/group-name`, jsonBody('POST', { name, videos }));
+        loadHome();
+    }
+
+    async function groupPicked() {
+        const box = homeData.collections.find(c => c.id === homeFilter);
+        if (!box) { toast('Open a collection on the left first, then pick the videos'); return; }
+        if (!picked.size) { toast('Pick some videos first'); return; }
+        const name = prompt(`Name a group inside ${box.name}. Leave it blank to take these videos out of their group.`);
+        if (name === null) return;
+        const done = await homeRequest(`/api/home/collections/${box.id}/group-name`,
+            jsonBody('POST', { name, videos: [...picked], own: true }));
+        if (!done) return;
+        setSelecting(false);
         loadHome();
     }
 

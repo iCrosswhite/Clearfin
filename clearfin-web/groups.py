@@ -1,5 +1,6 @@
 """
-Automatic sub-groups inside the Vacation and Birthdays collections.
+Sub-groups inside collections: automatic in Vacation and Birthdays, and ones
+you make yourself in any collection.
 
 Vacation videos taken within ten days of each other are one trip, named after
 where most of them were filmed. Birthday videos are matched to whoever had a
@@ -49,7 +50,7 @@ def day_of(video):
         return None
 
 
-def trips(videos, places, names):
+def trips(videos, places, names, own=()):
     """videos: one per clip. Returns {video id: group name}."""
     clusters = []
     for video in sorted((v for v in videos if day_of(v)), key=day_of):
@@ -78,7 +79,9 @@ def trips(videos, places, names):
     for cluster, title in zip(clusters, titles):
         if title in repeated:
             title = f"{title} ({day_of(cluster[0]):%B})"
-        chosen = Counter(names[v["Id"]] for v in cluster if v["Id"] in names)
+        # A renamed trip keeps its name as videos join it. A group you split
+        # off yourself ("own") leaves the rest of the trip alone.
+        chosen = Counter(names[v["Id"]] for v in cluster if v["Id"] in names and v["Id"] not in own)
         title = chosen.most_common(1)[0][0] if chosen else title
         for video in cluster:
             result[video["Id"]] = names.get(video["Id"], title)
@@ -125,6 +128,10 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
             video_id TEXT PRIMARY KEY, city TEXT, state TEXT, country TEXT, lat REAL, lon REAL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS group_names (
             video_id TEXT NOT NULL, box_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (video_id, box_id))""")
+        if "own" not in {r["name"] for r in conn.execute("PRAGMA table_info(group_names)")}:
+            conn.execute("ALTER TABLE group_names ADD COLUMN own INTEGER NOT NULL DEFAULT 0")
+        # The tags written to videos, so that only those are ever taken off again.
+        conn.execute("CREATE TABLE IF NOT EXISTS group_tags (video_id TEXT NOT NULL, tag TEXT NOT NULL)")
         if "birthday" not in {r["name"] for r in conn.execute("PRAGMA table_info(face_people)")}:
             conn.execute("ALTER TABLE face_people ADD COLUMN birthday TEXT")
         conn.commit()
@@ -137,6 +144,11 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
         with get_db() as conn:
             conn.execute(sql, args)
             conn.commit()
+
+    def run_many(sql, many):
+        if many:
+            with get_db() as conn:
+                conn.executemany(sql, many)
 
     # ── Working out the groups ────────────────────────────────────────────
 
@@ -151,20 +163,25 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
         result = {}
         for box, members in boxes:
             kind = kind_of(box["Name"])
-            if not kind:
-                continue
             inside = [copies for copies in clips.values() if any(c["Id"] in members for c in copies)]
             firsts = [copies[0] for copies in inside]
-            saved = {r["video_id"]: r["name"] for r in rows("SELECT * FROM group_names WHERE box_id = ?", (box["Id"],))}
-            names, place = {}, {}
+            saved = {r["video_id"]: r for r in rows("SELECT * FROM group_names WHERE box_id = ?", (box["Id"],))}
+            names, place, own = {}, {}, set()
             for copies in inside:
                 first = copies[0]["Id"]
                 for c in copies:
                     if c["Id"] in saved:
-                        names[first] = saved[c["Id"]]
+                        names[first] = saved[c["Id"]]["name"]
+                        if saved[c["Id"]]["own"]:
+                            own.add(first)
                     if c["Id"] in places:
                         place[first] = places[c["Id"]]
-            groups = trips(firsts, place, names) if kind == "trip" else birthdays(firsts, people, names)
+            if kind == "trip":
+                groups = trips(firsts, place, names, own)
+            elif kind == "birthday":
+                groups = birthdays(firsts, people, names)
+            else:
+                groups = names
             result[box["Id"]] = {c["Id"]: groups[copies[0]["Id"]]
                                  for copies in inside for c in copies if copies[0]["Id"] in groups}
         return result
@@ -244,7 +261,7 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
 
     def sync():
         videos = library_videos()
-        boxes = members_of([c for c in collections() if kind_of(c["Name"])])
+        boxes = members_of(collections())
         look_up(videos, {m for box, members in boxes if kind_of(box["Name"]) == "trip" for m in members})
         computed = compute(videos, boxes)
         wanted = {}
@@ -252,13 +269,23 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
             for video_id, group in computed.get(box["Id"], {}).items():
                 wanted.setdefault(video_id, set()).add(f"{box['Name']}: {group}")
         prefixes = ("vacation: ", "vacations: ", "birthday: ", "birthdays: ")
-        changed = 0
+        written = {}
+        for r in rows("SELECT * FROM group_tags"):
+            written.setdefault(r["video_id"], set()).add(r["tag"])
+        # Recorded before the tags change, and in one write: hundreds of separate
+        # ones kept the database locked against the rest of the server.
+        run_many("INSERT INTO group_tags VALUES (?, ?)",
+                 [(v["Id"], tag) for v in videos for tag in wanted.get(v["Id"], set()) - written.get(v["Id"], set())])
+        changed, dropped = 0, []
         for v in videos:
-            have = {t for t in v.get("Tags") or [] if t.lower().startswith(prefixes)}
+            ours = written.get(v["Id"], set())
+            have = {t for t in v.get("Tags") or [] if t in ours or t.lower().startswith(prefixes)}
             want = wanted.get(v["Id"], set())
             if have != want:
                 set_tags(v["Id"], add=sorted(want - have), remove=have - want)
                 changed += 1
+            dropped += [(v["Id"], tag) for tag in ours - want]
+        run_many("DELETE FROM group_tags WHERE video_id = ? AND tag = ?", dropped)
         if changed:
             print(f"[ClearFin] updated groups on {changed} videos", flush=True)
 
@@ -294,7 +321,10 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
             if same_clip(v) not in keys:
                 continue
             if name:
-                run("INSERT OR REPLACE INTO group_names VALUES (?, ?, ?)", (v["Id"], box_id, name))
+                # Renaming a group you made keeps it your own.
+                run("""INSERT INTO group_names (video_id, box_id, name, own) VALUES (?, ?, ?, ?)
+                       ON CONFLICT (video_id, box_id) DO UPDATE SET name = excluded.name, own = MAX(own, excluded.own)""",
+                    (v["Id"], box_id, name, int(bool(data.get("own")))))
             else:
                 run("DELETE FROM group_names WHERE video_id = ? AND box_id = ?", (v["Id"], box_id))
         return jsonify({"ok": True})
