@@ -1,13 +1,14 @@
 """
-Sub-groups inside collections: automatic in Vacation and Birthdays, and ones
-you make yourself in any collection.
+Sub-groups inside collections, worked out automatically, plus ones you make
+yourself. A collection named after a person is only grouped by hand.
 
 Vacation videos taken within ten days of each other are one trip, named after
 where most of them were filmed. Birthday videos are matched to whoever had a
 birthday around that date; people who share a day share the group.
 
 The result is written to each video as a tag such as
-"Vacation: Laguna Beach 2025", which the phone and TV apps read directly.
+"Vacation: Laguna Beach 2025", which the phone and TV apps read directly. Any
+other collection is split by season: "Spring Piano Recital 2025".
 """
 
 import json
@@ -26,11 +27,12 @@ TRIP_DAYS = 10
 # A party can be a while after the day itself, seldom long before it.
 DAYS_BEFORE, DAYS_AFTER = 14, 21
 NEARBY_KM = 40
+SEASONS = ("Winter", "Spring", "Summer", "Fall")
 
 
 def kind_of(collection_name):
     return {"vacation": "trip", "vacations": "trip", "birthday": "birthday",
-            "birthdays": "birthday"}.get(collection_name.strip().lower())
+            "birthdays": "birthday"}.get(collection_name.strip().lower(), "season")
 
 
 def ordinal(n):
@@ -83,6 +85,27 @@ def trips(videos, places, names, own=()):
         # off yourself ("own") leaves the rest of the trip alone.
         chosen = Counter(names[v["Id"]] for v in cluster if v["Id"] in names and v["Id"] not in own)
         title = chosen.most_common(1)[0][0] if chosen else title
+        for video in cluster:
+            result[video["Id"]] = names.get(video["Id"], title)
+    return result
+
+
+def seasons(videos, collection, names, own=()):
+    """One group for each season of each year, such as "Fall Piano Recital 2025"."""
+    clusters = {}
+    for video in sorted((v for v in videos if day_of(v)), key=day_of):
+        when = day_of(video)
+        # January and February belong to the winter that began in December.
+        key = (when.year - (when.month < 3), when.month // 3 % 4)
+        clusters.setdefault(key, []).append(video)
+
+    result = {}
+    for (_, season), cluster in clusters.items():
+        title = f"{SEASONS[season]} {collection} {day_of(cluster[0]).year}"
+        # As with trips, a renamed season keeps its name as videos join it.
+        chosen = Counter(names[v["Id"]] for v in cluster if v["Id"] in names and v["Id"] not in own)
+        if chosen and chosen.most_common(1)[0][1] * 2 > len(cluster):
+            title = chosen.most_common(1)[0][0]
         for video in cluster:
             result[video["Id"]] = names.get(video["Id"], title)
     return result
@@ -160,9 +183,10 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
         places = {r["video_id"]: r for r in rows("SELECT * FROM video_places WHERE city IS NOT NULL OR state IS NOT NULL")}
         people = [(r["name"], date.fromisoformat(r["birthday"]))
                   for r in rows("SELECT name, birthday FROM face_people WHERE birthday IS NOT NULL AND birthday != ''")]
+        named = {r["name"].strip().lower() for r in rows("SELECT name FROM face_people WHERE name IS NOT NULL")}
         result = {}
         for box, members in boxes:
-            kind = kind_of(box["Name"])
+            kind = None if box["Name"].strip().lower() in named else kind_of(box["Name"])
             inside = [copies for copies in clips.values() if any(c["Id"] in members for c in copies)]
             firsts = [copies[0] for copies in inside]
             saved = {r["video_id"]: r for r in rows("SELECT * FROM group_names WHERE box_id = ?", (box["Id"],))}
@@ -180,6 +204,8 @@ def register(bp, *, get_db, jf, library_videos, same_clip, collections, admin_id
                 groups = trips(firsts, place, names, own)
             elif kind == "birthday":
                 groups = birthdays(firsts, people, names)
+            elif kind == "season":
+                groups = seasons(firsts, box["Name"].strip(), names, own)
             else:
                 groups = names
             result[box["Id"]] = {c["Id"]: groups[copies[0]["Id"]]

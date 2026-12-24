@@ -841,7 +841,6 @@
         <div class="tile">
             <p class="section-label">Videos in Immich</p>
             <p class="empty">Click a picture to watch it. Nothing here shows in Clearfin or Jellyfin until you approve it.</p>
-            <label class="hv-check"><input type="checkbox" id="immich-kids" checked> Let the kids watch what I approve</label>
             <div id="immich-tabs">
                 <button class="lib-tab active" data-view="new" onclick="showImmich('new')">New</button>
                 <button class="lib-tab" data-view="approved" onclick="showImmich('approved')">Approved</button>
@@ -2780,7 +2779,8 @@
         }));
 
         const inView = homeData.videos.filter(v => homeFilter === 'hidden' ? isHidden(v)
-            : !isHidden(v) && (!homeFilter || v.collections.includes(homeFilter)));
+            : !isHidden(v) && (!homeFilter || v.collections.includes(homeFilter)))
+            .reverse();          // oldest first, the order they play in the apps
         const shown = renderYears(inView);
         const chosen = homeData.collections.find(c => c.id === homeFilter);
         document.getElementById('home-heading').textContent = homeFilter === 'hidden' ? 'Hidden' : chosen ? chosen.name : 'Home Videos';
@@ -3023,7 +3023,7 @@
     async function immichDo(action, video) {
         const url = `/api/home/immich/${video.id}`;
         let ok;
-        if (action === 'approve') ok = await homeRequest(url, jsonBody('POST', { kids: document.getElementById('immich-kids').checked }));
+        if (action === 'approve') ok = await homeRequest(url, { method: 'POST' });
         else if (action === 'dismiss') ok = await homeRequest(`${url}/dismiss`, { method: 'POST' });
         else if (action === 'restore') ok = await homeRequest(`${url}/dismiss`, { method: 'DELETE' });
         else ok = await unapprove(video.id);

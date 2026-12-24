@@ -52,6 +52,7 @@ def create_blueprint(jellyfin_url, jellyfin_key, get_db):
                 updated_at REAL NOT NULL
             )
         """)
+        conn.execute("CREATE TABLE IF NOT EXISTS collection_names (box_id TEXT PRIMARY KEY, name TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS immich_dismissed (asset_id TEXT PRIMARY KEY, at REAL NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS immich_info (asset_id TEXT PRIMARY KEY, name TEXT, date TEXT)")
         conn.commit()
@@ -108,6 +109,10 @@ def create_blueprint(jellyfin_url, jellyfin_key, get_db):
         # Kids tag: the Children profile only sees what carries it.
         set_tags(created["Id"], add=[COLLECTION_TAG, KIDS_TAG])
         keep_as_typed(created["Id"], name)
+        for seconds in (15, 45):
+            later = threading.Timer(seconds, check_names)
+            later.daemon = True
+            later.start()
         return created["Id"]
 
     def keep_as_typed(box_id, name):
@@ -116,6 +121,9 @@ def create_blueprint(jellyfin_url, jellyfin_key, get_db):
         renamed "Daddy" to a film series of a similar name. Put our name back,
         drop what it fetched, and lock the collection against further lookups.
         """
+        with get_db() as conn:
+            conn.execute("INSERT OR REPLACE INTO collection_names VALUES (?, ?)", (box_id, name))
+            conn.commit()
         with write_lock:
             item = jf("GET", f"/Users/{admin_id()}/Items/{box_id}")
             images = list(item.get("ImageTags") or {}) + ["Backdrop"] * len(item.get("BackdropImageTags") or [])
@@ -401,14 +409,13 @@ def create_blueprint(jellyfin_url, jellyfin_key, get_db):
     def immich_add(asset_id):
         if not IMMICH_API_KEY or not ID_RE.match(asset_id):
             return fail("Not available", 404)
-        kids = bool((request.get_json(silent=True) or {}).get("kids"))
         current = import_rows().get(asset_id)
         if current and current["status"] in ("waiting", "copying", "scanning", "done"):
             return jsonify({"status": current["status"]})
         with get_db() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO immich_imports (asset_id, kids, status, updated_at) VALUES (?, ?, 'waiting', ?)",
-                (asset_id, int(kids), time.time()),
+                "INSERT OR REPLACE INTO immich_imports (asset_id, kids, status, updated_at) VALUES (?, 1, 'waiting', ?)",
+                (asset_id, time.time()),
             )
             conn.execute("DELETE FROM immich_dismissed WHERE asset_id = ?", (asset_id,))
             conn.commit()
@@ -497,31 +504,34 @@ def create_blueprint(jellyfin_url, jellyfin_key, get_db):
                 target = copied if copied and copied.exists() else copy_from_immich(asset_id)
                 set_import(asset_id, status="scanning", path=str(target), error=None)
                 video_id = wait_for_jellyfin(target)
-                if row["kids"]:
-                    set_tags(video_id, add=[KIDS_TAG])
+                set_tags(video_id, add=[KIDS_TAG])
                 set_import(asset_id, status="done")
             except Exception as exc:
                 print(f"[ClearFin] Immich copy of {asset_id} failed: {exc}", flush=True)
                 set_import(asset_id, status="error", error=str(exc)[:200])
 
-    def repair_names():
-        """Lock any home collection that isn't yet, restoring a person's name."""
+    def check_names():
+        """
+        Put back any collection the movie lookup renamed. Its lookup can finish
+        after the collection is locked, so this is checked again and again.
+        """
         try:
             with get_db() as conn:
-                people = [r["name"] for r in conn.execute("SELECT name FROM face_people")]
+                typed = {r["box_id"]: r["name"] for r in conn.execute("SELECT * FROM collection_names")}
             user = admin_id()
             for box in collections():
-                item = jf("GET", f"/Users/{user}/Items/{box['Id']}")
-                if item.get("LockData"):
+                name = typed.get(box["Id"])
+                if box["Name"] == name:
                     continue
-                name = item["Name"]
-                if item.get("ProviderIds"):
-                    # Renamed by the lookup: the typed name is a person's, inside the new one.
-                    name = next((p for p in people if p.lower() in name.lower()), name)
+                item = jf("GET", f"/Users/{user}/Items/{box['Id']}")
+                if not name:
+                    # The folder still carries what was first typed.
+                    folder = (item.get("Path") or "").rstrip("/").rsplit("/", 1)[-1].removesuffix(" [boxset]")
+                    name = folder if item.get("ProviderIds") and folder else item["Name"]
                 keep_as_typed(box["Id"], name)
-                print(f"[ClearFin] locked collection {name!r}", flush=True)
+                print(f"[ClearFin] collection name kept as {name!r}", flush=True)
         except Exception as exc:
-            print(f"[ClearFin] collection name repair: {exc}", flush=True)
+            print(f"[ClearFin] collection name check: {exc}", flush=True)
 
     start_face_scan = faces.register(
         bp, get_db=get_db, jf=jf, library_videos=library_videos, same_clip=same_clip, is_special=is_special,
@@ -532,8 +542,20 @@ def create_blueprint(jellyfin_url, jellyfin_key, get_db):
         bp, get_db=get_db, jf=jf, library_videos=library_videos, same_clip=same_clip, collections=collections,
         admin_id=admin_id, set_tags=set_tags, immich=immich, approved_paths=approved_paths, fail=fail)
 
+    def tag_for_kids():
+        """Everything in home videos is for the kids, however it got there."""
+        while True:
+            check_names()
+            try:
+                for v in library_videos():
+                    if KIDS_TAG not in (v.get("Tags") or []):
+                        set_tags(v["Id"], add=[KIDS_TAG])
+            except Exception as exc:
+                print(f"[ClearFin] tagging for the kids: {exc}", flush=True)
+            time.sleep(120)
+
     def start():
-        repair_names()
+        threading.Thread(target=tag_for_kids, daemon=True).start()
         start_grouping()
         start_face_scan()
         # Anything cut off by a restart goes back in line.

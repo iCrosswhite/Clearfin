@@ -11,7 +11,7 @@ import FactoryKit
 import JellyfinAPI
 import SwiftUI
 
-/// The screen for a "home videos" library: every video in one newest-first
+/// The screen for a "home videos" library: every video in one oldest-first
 /// grid, whatever folder it sits in, with a year bar in place of the letter bar.
 /// Videos in a "Special" folder, or tagged "Hidden" from the web page, are kept
 /// out of that grid and only appear when "Special" is chosen on the bar.
@@ -113,6 +113,13 @@ struct HomeMoviesView: View {
         return titles.map { ($0, grouped[$0] ?? []) }
     }
 
+    /// Videos play in the order they are listed: group by group, then any that
+    /// belong to none.
+    private var playOrder: [BaseItemDto] {
+        let groups = sections
+        return (groups.filter(\.title.isNotEmpty) + groups.filter(\.title.isEmpty)).flatMap(\.videos)
+    }
+
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: UIDevice.isTV ? 380 : 160), spacing: UIDevice.isTV ? 40 : 12, alignment: .top)]
     }
@@ -166,8 +173,7 @@ struct HomeMoviesView: View {
                 }
 
                 Button {
-                    // Oldest first, so a year or the whole library plays in order.
-                    play(visibleVideos.reversed(), startingAt: 0, resume: false)
+                    play(playOrder, startingAt: 0, resume: false)
                 } label: {
                     Label(
                         showsSpecial ? "Play All Special"
@@ -294,9 +300,9 @@ struct HomeMoviesView: View {
     private func tile(_ video: BaseItemDto) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                let chronological = Array(visibleVideos.reversed())
-                let index = chronological.firstIndex { $0.id == video.id } ?? 0
-                play(chronological, startingAt: index, resume: true)
+                let list = playOrder
+                let index = list.firstIndex { $0.id == video.id } ?? 0
+                play(list, startingAt: index, resume: true)
             } label: {
                 PosterImage(item: video, type: .landscape, size: .medium)
                     .overlay(alignment: .bottomTrailing) {
@@ -422,7 +428,7 @@ struct HomeMoviesView: View {
             var seen: Set<String> = []
             videos = (all.filter(\.isSpecialHomeMovie) + all.filter { !$0.isSpecialHomeMovie })
                 .filter { seen.insert($0.homeMovieClipKey).inserted }
-                .sorted { ($0.premiereDate ?? .distantPast) > ($1.premiereDate ?? .distantPast) }
+                .sorted { ($0.premiereDate ?? .distantPast) < ($1.premiereDate ?? .distantPast) }
             collections = await loadCollections(of: all, session: userSession)
         } catch {
             if videos.isEmpty {
